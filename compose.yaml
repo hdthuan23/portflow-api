@@ -109,6 +109,8 @@ services:
       # Nút "Đồng bộ từ Keycloak" (POST /admin/users/sync) chạy trên api → cần Admin API qua tên service nội bộ
       KC_SERVER_URL: http://keycloak:8080
       KC_SYNC_CLIENT_SECRET: ${KC_SYNC_CLIENT_SECRET:-portflow-backend-secret}
+      # Chỉ dev: loại hồ sơ DEMO để thử luồng duyệt F03 trên UI khi chưa có module hồ sơ
+      Portflow__Workflow__Demo__Enabled: ${WORKFLOW_DEMO_ENABLED:-true}
     ports:
       - "8080:8080"
     depends_on:
@@ -136,6 +138,8 @@ services:
       KC_JWKS: http://keycloak:8080/realms/portflow/protocol/openid-connect/certs
       KC_SERVER_URL: http://keycloak:8080
       KC_SYNC_CLIENT_SECRET: ${KC_SYNC_CLIENT_SECRET:-portflow-backend-secret}
+      # Chỉ dev: loại hồ sơ DEMO để thử luồng duyệt F03 trên UI khi chưa có module hồ sơ
+      Portflow__Workflow__Demo__Enabled: ${WORKFLOW_DEMO_ENABLED:-true}
     ports:
       - "8081:8081"     # actuator của worker
     depends_on:

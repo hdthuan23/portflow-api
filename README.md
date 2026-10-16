@@ -99,3 +99,6 @@ xem `infra/keycloak/README.md` (user mẫu `sales01`…`admin`, mật khẩu `Po
 - Endpoint F00 đã có phân quyền như Java: outbox cần `System.Admin`, đính kèm cần đăng nhập, `/actuator/prometheus` cần đăng nhập.
 - Chưa có module hồ sơ nào (Contract, Pricing…) đăng ký `IApprovableDocumentHandler`, nên chưa trình duyệt được hồ sơ thật;
   kích hoạt định nghĩa cho loại hồ sơ chưa có handler sẽ báo lỗi V7.
+- **Chỉ dev (không có bên Java):** `Portflow:Workflow:Demo:Enabled=true` (bật sẵn trong `compose.yaml` qua
+  `WORKFLOW_DEMO_ENABLED`, và profile `dev`) đăng ký loại hồ sơ `DEMO` + `POST /api/v1/dev/workflow-demo` để thử luồng
+  duyệt F03 trên UI. Tắt mặc định; khi tắt endpoint trả 404. Bỏ đi khi đã port module hồ sơ thật.

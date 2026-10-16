@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PortFlow.Identity.Api.Events;
 using PortFlow.Shared.Outbox;
@@ -6,6 +7,7 @@ using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Scheduling;
 using PortFlow.Workflow.Api;
 using PortFlow.Workflow.Application;
+using PortFlow.Workflow.Demo;
 using PortFlow.Workflow.Domain;
 using PortFlow.Workflow.Infrastructure;
 
@@ -36,6 +38,14 @@ public static class WorkflowModule
         services.AddScoped<SlaService>();
         services.AddDomainEventListener<UserDeactivated, AssigneeDeactivationListener>();
         services.AddScheduledJob<SlaScanner>();
+
+        services.Configure<WorkflowDemoOptions>(builder.Configuration.GetSection(WorkflowDemoOptions.Section));
+        if (builder.Configuration.GetValue<bool>(WorkflowDemoOptions.Section + ":Enabled"))
+        {
+            services.AddSingleton<DemoDocumentHandler>();
+            services.AddSingleton<IApprovableDocumentHandler>(sp => sp.GetRequiredService<DemoDocumentHandler>());
+            services.AddScoped<WorkflowDemoService>();
+        }
         return builder;
     }
 }
