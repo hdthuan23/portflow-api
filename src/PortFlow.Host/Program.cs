@@ -2,6 +2,8 @@ using PortFlow.Identity;
 using PortFlow.Shared;
 using PortFlow.Shared.Config;
 using PortFlow.Workflow;
+using PortFlow.Volume;
+using PortFlow.Audit;
 
 // Profile = môi trường ASP.NET: api (mặc định) | worker | dev | test (= SPRING_PROFILES_ACTIVE của bản Java).
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -14,6 +16,8 @@ builder.Configuration.AddLegacyEnvironmentVariables();
 builder.AddPortFlowShared();
 builder.AddPortFlowIdentity();
 builder.AddPortFlowWorkflow();
+builder.AddPortFlowVolume();
+builder.AddPortFlowAudit();
 
 var app = builder.Build();
 app.UsePortFlowShared();
