@@ -30,6 +30,15 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx)
                 period.LockSeq != request.VolumeLockSeq)
                 throw new DomainException(BillingError.InvalidInput, "Kỳ sản lượng chưa khóa hoặc không thuộc hợp đồng");
 
+            var volumes = await store.DemoVolumesAsync(request.PeriodId, token);
+            if (volumes.Count == 0 || request.Lines.Count != volumes.Count ||
+                !request.Lines.OrderBy(line => line.ServiceCode).ThenBy(line => line.From).ThenBy(line => line.To)
+                    .Zip(volumes, (line, volume) =>
+                        line.ServiceCode == volume.ServiceCode && line.From == volume.SegmentFrom &&
+                        line.To == volume.SegmentTo && line.Quantity == volume.Quantity).All(match => match))
+                throw new DomainException(BillingError.InvalidInput,
+                    "Dòng dịch vụ hoặc sản lượng không khớp dữ liệu kỳ đã khóa");
+
             var contract = await store.ContractAsync(request.ContractId, token);
             if (contract is null || contract.Status != "ACTIVE" ||
                 contract.EffectiveFrom > request.PeriodFrom || contract.EffectiveTo < request.PeriodTo)

@@ -90,7 +90,10 @@ public sealed class BillingCreateOptionsController(DbSession session) : Controll
                     AND p.valid_from<=dp.period_from
                     AND (p.valid_to IS NULL OR p.valid_to>=dp.period_to)
                     AND (cs.valid_from IS NULL OR cs.valid_from<=dp.period_from)))
-            ORDER BY s.code,p.valid_from DESC
+            ORDER BY s.code,
+                CASE p.scope WHEN 'CONTRACT' THEN 0 WHEN 'CUSTOMER' THEN 1
+                             WHEN 'SERVICE_GROUP' THEN 2 ELSE 3 END,
+                p.valid_from DESC, p.list_version DESC
             """, new { contractId, periodId }, cancellationToken: ct))).AsList();
         var volumes = (await connection.QueryAsync<BillingVolumeOption>(new CommandDefinition("""
             SELECT service_code AS "ServiceCode", segment_from::text AS "SegmentFrom",

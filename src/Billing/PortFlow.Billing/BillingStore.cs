@@ -103,6 +103,14 @@ public sealed class BillingStore(DbSession session)
             FROM billing.demo_period WHERE id=@id
             """, new { id }, ct));
 
+    public async Task<IReadOnlyList<DemoVolumeSource>> DemoVolumesAsync(Guid periodId, CancellationToken ct) =>
+        (await (await session.OpenAsync(ct)).QueryAsync<DemoVolumeSource>(Command("""
+            SELECT service_code AS "ServiceCode", segment_from AS "SegmentFrom",
+                   segment_to AS "SegmentTo", quantity AS "Quantity"
+            FROM billing.demo_volume WHERE period_id=@periodId
+            ORDER BY service_code, segment_from, segment_to
+            """, new { periodId }, ct))).AsList();
+
     public async Task<ContractSource?> ContractAsync(Guid id, CancellationToken ct) =>
         await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<ContractSource>(Command("""
             SELECT id AS "Id", customer_id AS "CustomerId", status AS "Status",
@@ -167,4 +175,12 @@ public sealed class DemoPeriodSource
     public DateOnly PeriodTo { get; set; }
     public string Status { get; set; } = "";
     public int LockSeq { get; set; }
+}
+
+public sealed class DemoVolumeSource
+{
+    public string ServiceCode { get; set; } = "";
+    public DateOnly SegmentFrom { get; set; }
+    public DateOnly SegmentTo { get; set; }
+    public decimal Quantity { get; set; }
 }
