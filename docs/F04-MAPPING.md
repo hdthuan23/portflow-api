@@ -1,5 +1,8 @@
 # F04 — Java → .NET mapping
 
+> **Cập nhật 16/11/2026:** đã nhận Customer `9abb8a0` và nối F02–F04. Xem [kết quả tích hợp hiện tại](F02-F04-INTEGRATION-RESULT.md); các mô tả adapter/contributor Customer cũ bên dưới là lịch sử, không dùng để đăng ký DI.
+
+
 Baseline: `../portflow` commit `7f26082`. Phạm vi: Contract & Addendum; map hành vi Java hiện hữu trước, sửa nghiệp vụ sau.
 Không thay đổi bản F04 gốc hay file review. Không có migration mới; dùng nguyên schema contract trong `db/migration`.
 

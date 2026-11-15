@@ -110,7 +110,7 @@ xem `infra/keycloak/README.md` (user mẫu `sales01`…`admin`, mật khẩu `Po
 - `src/Contract/PortFlow.Contract.Api`: query/lifecycle/catalog ports, DTO và event payload theo bản Java.
 - `src/Contract/PortFlow.Contract`: domain, EF Core trên schema Flyway hiện hữu, API, workflow callbacks, phiên bản/diff,
   điều khoản theo ngày, attachment policies, customer overview, PDF và lifecycle job.
-- `CustomerQueryAdapter` và `ContractServiceCatalogAdapter` chỉ đọc dữ liệu tham chiếu; không triển khai toàn F02/F05.
+- Customer dùng module F02 thật (CRUD/history/query); F04 tích hợp qua public API. Catalog adapter giữ nguyên phạm vi đọc F05. Xem [báo cáo tích hợp](docs/F02-F04-INTEGRATION-RESULT.md).
 - PDF dùng PDFsharp/MigraDoc với font DejaVu đóng gói sẵn; nội dung/chức năng tương đương, layout/bytes khác OpenPDF.
 - E-Sign service, Notification, kho Audit, Pricing consumer vẫn thuộc module khác. Các vấn đề nghiệp vụ của Java
   chưa được sửa trong lần map này; xem tài liệu F04 mapping.

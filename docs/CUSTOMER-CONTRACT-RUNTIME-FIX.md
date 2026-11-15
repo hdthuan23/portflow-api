@@ -1,5 +1,8 @@
 # Sửa lỗi màn hình Customer và Contract — 25/10/2026
 
+> **Cập nhật 16/11/2026:** đã nhận Customer `9abb8a0` và nối F02–F04. Xem [kết quả tích hợp hiện tại](F02-F04-INTEGRATION-RESULT.md); các mô tả adapter/contributor Customer cũ bên dưới là lịch sử, không dùng để đăng ký DI.
+
+
 Đây là cập nhật sau tài liệu bàn giao/giải thích F04 trước đó. Không còn đúng nếu tiếp tục coi mọi API lookup và nguồn submit requirements là chưa được triển khai.
 
 ## Nguyên nhân xác nhận trên môi trường local
@@ -11,7 +14,7 @@
 
 ## Phần đã bổ sung
 
-- [CustomerHttp.cs](../src/Customer/PortFlow.Customer/CustomerHttp.cs): list/search/filter/phân trang; detail; check-tax-code; create/update; suspend/reactivate; overview qua contributor. Giữ permission và scope, kiểm mã số thuế, concurrency, primary contact và reason; command có hỗ trợ dùng idempotency hiện có. Suspend phát CustomerSuspended trong transaction.
+- [CustomerHttp.cs](../src/Customer/PortFlow.Customer/Web/CustomerController.cs): list/search/filter/phân trang; detail; check-tax-code; create/update; suspend/reactivate; overview qua contributor. Giữ permission và scope, kiểm mã số thuế, concurrency, primary contact và reason; command có hỗ trợ dùng idempotency hiện có. Suspend phát CustomerSuspended trong transaction.
 - [CatalogController.cs](../src/Pricing/PortFlow.Pricing/CatalogController.cs): GET services/service-groups từ bảng catalog thật do F05 sở hữu; không fake và không truy cập bảng catalog từ F04.
 - [DocumentSubmitRequirements.cs](../src/Identity/PortFlow.Identity.Api/DocumentSubmitRequirements.cs), [query F01](../src/Identity/PortFlow.Identity/Application/DocumentSubmitRequirementsQuery.cs), [adapter F04](../src/Contract/PortFlow.Contract/Application/IdentitySubmitRequirementsAdapter.cs): public query thật và adapter đọc config đã lưu. `{}` được F01 xác nhận không override; override có kiểu gồm `requireAttachment` và `requiredFields`. Sai cấu trúc/thiếu field/lỗi đọc không biến thành default thành công.
 - Host đăng ký controller, service và adapter. Không đổi schema, tạo migration, reset volume hoặc ghi dữ liệu thử vào DB đang dùng.

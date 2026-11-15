@@ -9,7 +9,7 @@ public sealed record ContractTermsDto(Guid ContractId, LocalDate ValidFrom, Loca
 public sealed record ExpiringContract(Guid ContractId, string Number, Guid CustomerId, LocalDate EffectiveTo, long DaysLeft, Guid OwnerDepartmentId, Guid? SubmitterId);
 public sealed record FieldChange(string Path, object? Before, object? After, IReadOnlyList<string>? Added, IReadOnlyList<string>? Removed);
 public sealed record ContractVersionDiffDto(int From, int To, IReadOnlyList<FieldChange> Changes);
-public interface IContractQuery
+public partial interface IContractQuery
 {
     Task<ContractSummary?> GetSummaryAsync(Guid contractId, CancellationToken ct = default);
     Task<bool> IsActiveThroughoutAsync(Guid contractId, DateRange period, CancellationToken ct = default);

@@ -6,12 +6,17 @@ using PortFlow.Contract.Api;
 using PortFlow.Contract.Domain;
 using PortFlow.Contract.Infrastructure;
 using PortFlow.Shared.Domain;
+using PortFlow.Shared.Security;
+using PortFlow.Shared.Web;
 using PortFlow.Shared.Time;
 
 namespace PortFlow.Contract.Application;
 
-public sealed class ContractQueryService(ContractDbContext db, ContractReadRepository reads, IBusinessClock clock) : IContractQuery
+public sealed class ContractQueryService(ContractDbContext db, ContractReadRepository reads, IBusinessClock clock, ContractCustomerQuery customerReads) : IContractQuery
 {
+    public Task<CustomerContracts> OverviewByCustomerAsync(Guid id, ICurrentUser actor, CancellationToken ct = default) => customerReads.OverviewByCustomerAsync(id, actor, ct);
+    public Task<PageResponse<CustomerContract>> ListByCustomerAsync(Guid id, ICurrentUser actor, int page, int size, CancellationToken ct = default) => customerReads.ListByCustomerAsync(id, actor, page, size, ct);
+    public Task<IReadOnlyList<Guid>> IdsByCustomerAsync(Guid id, ICurrentUser actor, CancellationToken ct = default) => customerReads.IdsByCustomerAsync(id, actor, ct);
     public Task<ContractSummary?> GetSummaryAsync(Guid id, CancellationToken ct = default) => reads.SummaryAsync(id, ct);
     internal async Task<IReadOnlyList<ContractActivePeriod>> EffectivePeriodsAsync(Guid id, LocalDate from, LocalDate to, CancellationToken ct = default)
     {

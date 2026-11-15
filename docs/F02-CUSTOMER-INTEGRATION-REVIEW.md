@@ -1,5 +1,8 @@
 # Đánh giá F02 Customer trước khi tích hợp F04
 
+> **Cập nhật 16/11/2026:** đã nhận Customer `9abb8a0` và nối F02–F04. Xem [kết quả tích hợp hiện tại](F02-F04-INTEGRATION-RESULT.md); các mô tả adapter/contributor Customer cũ bên dưới là lịch sử, không dùng để đăng ký DI.
+
+
 Ngày: 15/11/2026. Đây là báo cáo đánh giá và đề xuất, **chưa tích hợp**.
 
 ## 1. Kết luận

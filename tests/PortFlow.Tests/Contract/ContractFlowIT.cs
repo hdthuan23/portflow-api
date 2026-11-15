@@ -265,7 +265,7 @@ public sealed partial class ContractFlowIT(IntegrationFixture fixture) : Integra
     {
         var customer = await Customer();
         var id = await Create(customer);
-        await ExecuteAsync("UPDATE customer.customer SET status='SUSPENDED',status_reason='test' WHERE id=@customer", new { customer });
+        await ExecuteAsync("UPDATE customer.customer SET status='SUSPENDED',status_reason='Test suspension reason' WHERE id=@customer", new { customer });
         Assert.Equal(HttpStatusCode.Conflict, (await Send(SeedUser.SALES01, HttpMethod.Post, $"/api/v1/contracts/{id}/submit")).StatusCode);
         var other = await Customer();
         var invalid = await Send(SeedUser.SALES01, HttpMethod.Post, "/api/v1/contracts", ContractJson(other, Today, Today.PlusYears(1)).Replace("STO-CONT-DAY", "UNKNOWN_SERVICE"));

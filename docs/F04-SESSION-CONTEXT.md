@@ -1,5 +1,8 @@
 # Context chuyển session — F04 và tiếp nhận branch Customer
 
+> **Cập nhật 16/11/2026:** đã nhận Customer `9abb8a0` và nối F02–F04. Xem [kết quả tích hợp hiện tại](F02-F04-INTEGRATION-RESULT.md); các mô tả adapter/contributor Customer cũ bên dưới là lịch sử, không dùng để đăng ký DI.
+
+
 Ngày tổng hợp: **15/11/2026**. Người phụ trách F04: **Thạnh**. Đây là bản bàn giao ngữ cảnh, không phải xác nhận toàn bộ phần mềm đã hoàn tất nghiệm thu.
 
 ## 1. Việc cần làm tiếp theo
@@ -83,9 +86,9 @@ Trong đợt sửa runtime, .NET có DB seed nhưng frontend gọi các endpoint
 
 Những file local hiện có:
 
-- [CustomerHttp.cs](../src/Customer/PortFlow.Customer/CustomerHttp.cs): API list/search/filter/page, detail, kiểm mã số thuế, create/update, suspend/reactivate và overview; quyền/scope, validation, version và idempotency.
-- [CustomerContracts.cs](../src/Customer/PortFlow.Customer.Api/CustomerContracts.cs): public query và DTO mà F04 đang dùng.
-- [CustomerQueryAdapter.cs](../src/Customer/PortFlow.Customer/CustomerQueryAdapter.cs): implementation query trong module Customer, không phải F04 đọc trực tiếp bảng Customer.
+- [CustomerHttp.cs](../src/Customer/PortFlow.Customer/Web/CustomerController.cs): API list/search/filter/page, detail, kiểm mã số thuế, create/update, suspend/reactivate và overview; quyền/scope, validation, version và idempotency.
+- [CustomerContracts.cs](../src/Customer/PortFlow.Customer.Api/ICustomerQuery.cs): public query và DTO mà F04 đang dùng.
+- [CustomerQueryAdapter.cs](../src/Customer/PortFlow.Customer/Application/CustomerQueryService.cs): implementation query trong module Customer, không phải F04 đọc trực tiếp bảng Customer.
 - [CustomerSuspended event](../src/Customer/PortFlow.Customer.Api/Events/CustomerSuspended.cs), listener và contributor phía F04 trong [ContractContributors.cs](../src/Contract/PortFlow.Contract/Application/ContractContributors.cs).
 - [CustomerHttpIT.cs](../tests/PortFlow.Tests/Customer/CustomerHttpIT.cs): các kiểm thử hiện có liên quan runtime Customer.
 - [CatalogController.cs](../src/Pricing/PortFlow.Pricing/CatalogController.cs), [ContractServiceCatalogAdapter.cs](../src/Pricing/PortFlow.Pricing/ContractServiceCatalogAdapter.cs): lookup thật cho chọn dịch vụ. Không thuộc phần thay thế Customer.

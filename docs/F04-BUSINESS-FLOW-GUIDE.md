@@ -1,5 +1,8 @@
 # F04 — Hiểu luồng Hợp đồng & Phụ lục để giải thích lại cho nhóm
 
+> **Cập nhật 16/11/2026:** đã nhận Customer `9abb8a0` và nối F02–F04. Xem [kết quả tích hợp hiện tại](F02-F04-INTEGRATION-RESULT.md); các mô tả adapter/contributor Customer cũ bên dưới là lịch sử, không dùng để đăng ký DI.
+
+
 > Đối chiếu source ngày **26/10/2026**. Đây là tài liệu học và trình bày: bắt đầu bằng một câu chuyện, giải thích quy tắc và dữ liệu khi cần đến chúng, rồi mới đi vào sequence kỹ thuật. Không phải biên bản nghiệm thu toàn hệ thống. Đợt này chỉ tạo tài liệu, không chạy nghiệp vụ hay thay đổi DB.
 
 ## Cách đọc
@@ -237,7 +240,7 @@ Nguồn guard thật: [Contract](../src/Contract/PortFlow.Contract/Domain/Contra
 
 **Dữ liệu:** `contract` và `contract_service`, chưa có `contract_version` hay PDF chính. **Module:** F02 xác nhận KH; F05 xác nhận dịch vụ; F01 cung cấp loại hồ sơ. **Nếu sai:** không lưu nháp thành công giả khi query bắt buộc lỗi. Không có khách/dịch vụ trên UI có thể do API lỗi hoặc thiếu quyền, không chỉ do DB chưa seed.
 
-Nguồn: [ContractDraft.Validate](../src/Contract/PortFlow.Contract/Domain/Contract.cs), [CreateAsync/UpdateAsync](../src/Contract/PortFlow.Contract/Application/ContractCommandService.cs), [CustomerHttp](../src/Customer/PortFlow.Customer/CustomerHttp.cs), [CatalogController](../src/Pricing/PortFlow.Pricing/CatalogController.cs).
+Nguồn: [ContractDraft.Validate](../src/Contract/PortFlow.Contract/Domain/Contract.cs), [CreateAsync/UpdateAsync](../src/Contract/PortFlow.Contract/Application/ContractCommandService.cs), [CustomerHttp](../src/Customer/PortFlow.Customer/Web/CustomerController.cs), [CatalogController](../src/Pricing/PortFlow.Pricing/CatalogController.cs).
 
 ### 4.2 Đính kèm và preview có ý nghĩa gì?
 
@@ -688,7 +691,7 @@ Artifact HĐ vẫn ghi end=31/01, payment=30 theo bản được duyệt ban đ�
 | F10 Audit | Bản ghi thay đổi append-only, before/after, actor/root | Hook đồng bộ trong transaction; không nhầm workflow history là audit đủ |
 | F11 Scheduler | Lịch chạy, catch-up/retry/reminder và giám sát | F04 sở hữu guard/use case lifecycle, chỉ một lịch production |
 
-Nguồn các port đang có: [Contract.Api](../src/Contract/PortFlow.Contract.Api/ContractContracts.cs), [Workflow.Api](../src/Workflow/PortFlow.Workflow.Api/WorkflowContracts.cs), [Customer.Api](../src/Customer/PortFlow.Customer.Api/CustomerContracts.cs), [ESign renderer](../src/ESign/PortFlow.ESign.Api/DocumentRenderer.cs); thiết kế phối hợp ở [F04 §16](../../F04-contract-addendum.md).
+Nguồn các port đang có: [Contract.Api](../src/Contract/PortFlow.Contract.Api/ContractContracts.cs), [Workflow.Api](../src/Workflow/PortFlow.Workflow.Api/WorkflowContracts.cs), [Customer.Api](../src/Customer/PortFlow.Customer.Api/ICustomerQuery.cs), [ESign renderer](../src/ESign/PortFlow.ESign.Api/DocumentRenderer.cs); thiết kế phối hợp ở [F04 §16](../../F04-contract-addendum.md).
 
 ### 9.2 Billing cần những gì, theo thứ tự nào?
 
@@ -746,7 +749,7 @@ Hướng khóa quan trọng: callback F03 khóa workflow → PL → HĐ cha; lif
 | Notification/reminder/audit | Query nền/event có phần; yêu cầu đích đã ghi rõ | Publisher/range public/payload/dedup reminder; facade/hook/root audit còn cần làm |
 | Frontend F04 | Form, trạng thái, allowedActions, save-submit, retry key, PDF/error đã điều chỉnh | Chưa E2E mọi luồng; PL attachment chỉ giữ list upload trong phiên, chưa đọc lại đầy đủ |
 
-Nguồn mới nhất cho các bổ sung runtime: [CUSTOMER-CONTRACT-RUNTIME-FIX](CUSTOMER-CONTRACT-RUNTIME-FIX.md), [CustomerHttp](../src/Customer/PortFlow.Customer/CustomerHttp.cs), [CatalogController](../src/Pricing/PortFlow.Pricing/CatalogController.cs), [ContractModule](../src/Contract/PortFlow.Contract/ContractModule.cs), [Host registration](../src/PortFlow.Host/Program.cs). Bảng bàn giao cũ I01/I03 đã có ghi chú superseded; không lặp lại toàn bộ lỗi 404 như hiện trạng mới.
+Nguồn mới nhất cho các bổ sung runtime: [CUSTOMER-CONTRACT-RUNTIME-FIX](CUSTOMER-CONTRACT-RUNTIME-FIX.md), [CustomerHttp](../src/Customer/PortFlow.Customer/Web/CustomerController.cs), [CatalogController](../src/Pricing/PortFlow.Pricing/CatalogController.cs), [ContractModule](../src/Contract/PortFlow.Contract/ContractModule.cs), [Host registration](../src/PortFlow.Host/Program.cs). Bảng bàn giao cũ I01/I03 đã có ghi chú superseded; không lặp lại toàn bộ lỗi 404 như hiện trạng mới.
 
 ### 10.2 Những khác biệt còn tồn tại, không sửa tài liệu để che đi
 

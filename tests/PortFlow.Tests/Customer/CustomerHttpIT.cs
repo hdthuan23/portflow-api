@@ -69,7 +69,7 @@ public sealed class CustomerHttpIT(IntegrationFixture fixture) : IntegrationTest
         var submit = await client.SendAsync(Json(HttpMethod.Post, $"/api/v1/contracts/{contractId}/submit", null, Guid.NewGuid().ToString()));
         Assert.Equal(HttpStatusCode.Accepted, submit.StatusCode);
         var overview = await ReadJsonAsync(await client.GetAsync($"/api/v1/customers/{id}/overview"));
-        Assert.Equal(1, overview.GetProperty("sections").GetProperty("contracts").GetProperty("total").GetInt64());
+        Assert.Equal(1, overview.GetProperty("contracts").GetProperty("total").GetInt64());
     }
     [Fact]
     public async Task RealRequirementsQueryRejectsMalformedConfigAndHonoursAttachmentOverride()

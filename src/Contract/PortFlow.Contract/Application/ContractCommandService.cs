@@ -5,7 +5,6 @@ using Microsoft.EntityFrameworkCore;
 using PortFlow.Contract.Api.Events;
 using PortFlow.Contract.Domain;
 using PortFlow.Contract.Infrastructure;
-using PortFlow.Customer.Api;
 using PortFlow.Identity.Api;
 using PortFlow.Shared.Attachment;
 using PortFlow.Shared.Config;
@@ -22,7 +21,7 @@ using ContractEntity = PortFlow.Contract.Domain.Contract;
 namespace PortFlow.Contract.Application;
 
 public sealed record SubmittedContract(ContractEntity Contract, WorkflowStartResult Workflow);
-public sealed class ContractCommandService(ContractDbContext db, ITransactionRunner tx, ContractNumberGenerator numbers, ContractAccess access, ServiceCodeChecker serviceCodes, ICustomerQuery customers, IDocumentTypeQuery documentTypes, IAttachmentService attachments, IWorkflowService workflow, DomainEventPublisher events, EventMetadataFactory metadata, IBusinessClock clock, ContractTimeline timeline, ContractSubmissionPolicy submissions)
+public sealed class ContractCommandService(ContractDbContext db, ITransactionRunner tx, ContractNumberGenerator numbers, ContractAccess access, ServiceCodeChecker serviceCodes, ContractCustomerGuard customerGuard, IDocumentTypeQuery documentTypes, IAttachmentService attachments, IWorkflowService workflow, DomainEventPublisher events, EventMetadataFactory metadata, IBusinessClock clock, ContractTimeline timeline, ContractSubmissionPolicy submissions)
 {
     public const string Type = "CONTRACT";
     public Task<ContractEntity> CreateAsync(ICurrentUser actor, ContractDraft draft, CancellationToken ct = default) => tx.ExecuteAsync(async t =>
@@ -62,7 +61,9 @@ public sealed class ContractCommandService(ContractDbContext db, ITransactionRun
         var resubmit = c.Status == ContractStatus.REVISION_REQUESTED;
         var files = await attachments.ListAsync(Type, id, t);
         var submission = await submissions.ResolveAsync(Type, t);
-        ContractSubmitValidator.Validate(c, await customers.IsActiveAsync(c.CustomerId, t), files.Count, await serviceCodes.UnknownOrInactiveAsync(c.Services.Select(s => s.ServiceCode).ToList(), t), submission.IsDefault);
+        await RequireActiveCustomer(c.CustomerId, t);
+        // The mandatory Customer guard above holds its ACTIVE row lock until this transaction commits.
+        ContractSubmitValidator.Validate(c, true, files.Count, await serviceCodes.UnknownOrInactiveAsync(c.Services.Select(s => s.ServiceCode).ToList(), t), submission.IsDefault);
         ContractSubmissionPolicy.Validate(submission, files.Count, ContractSubmissionPolicy.Fields(c));
         c.PinSigningRequirement(submission.RequiresESign);
         var now = clock.Now();
@@ -127,11 +128,7 @@ public sealed class ContractCommandService(ContractDbContext db, ITransactionRun
         await db.SaveChangesAsync(t);
         return c;
     }, ct);
-    private async Task RequireActiveCustomer(Guid id, CancellationToken ct)
-    {
-        if (!await customers.IsActiveAsync(id, ct))
-            throw new DomainException(ContractErrorCode.CTR_CUSTOMER_NOT_ACTIVE);
-    }
+    private Task RequireActiveCustomer(Guid id, CancellationToken ct) => customerGuard.EnsureCanCreateOrSubmitAsync(id, ct);
 
     private async Task RequireKnownServices(IReadOnlyList<ServiceRequest> requested, CancellationToken ct)
     {

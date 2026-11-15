@@ -1,5 +1,8 @@
 # Hiểu và trình bày F04 — Hợp đồng & Phụ lục
 
+> **Cập nhật 16/11/2026:** đã nhận Customer `9abb8a0` và nối F02–F04. Xem [kết quả tích hợp hiện tại](F02-F04-INTEGRATION-RESULT.md); các mô tả adapter/contributor Customer cũ bên dưới là lịch sử, không dùng để đăng ký DI.
+
+
 > Tài liệu học nghiệp vụ và báo cáo nhóm, đối chiếu source ngày **25/10/2026**. Chỉ thêm tài liệu; không sửa code, đặc tả gốc hoặc database. Các ví dụ ngày/tiền là dữ liệu minh họa, không phải dữ liệu đang chạy.
 
 ## 0. Cách đọc để chuẩn bị báo cáo

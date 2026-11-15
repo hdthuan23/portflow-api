@@ -53,7 +53,7 @@ public static class ContractModule
         s.AddScoped<IScopeResolver, AddendumScopeResolver>();
         s.AddScoped<IDocumentRenderer, ContractPdfRenderer>();
         s.AddScoped<IDocumentRenderer, AddendumPdfRenderer>();
-        s.AddScoped<ICustomerOverviewContributor, ContractOverviewContributor>();
+        s.AddContractCustomerQueries();
         s.AddDomainEventListener<CustomerSuspended, CustomerSuspendedListener>();
         s.AddScheduledJob<ContractLifecycleJob>();
         s.AddControllers().AddApplicationPart(typeof(ContractModule).Assembly);

@@ -1,8 +1,10 @@
 # Bàn giao tích hợp F04 — Contract & Addendum
 
-Ngày đối chiếu: **25/10/2026**. Phạm vi: backend `portflow-api` và frontend F04 trong `portflow-web`.
+Ngày đối chiếu: **16/11/2026**. Phạm vi: backend `portflow-api` và frontend F04 trong `portflow-web`.
 
-> **Cập nhật sau bàn giao:** API Customer/lookup Catalog và public query submit requirements F01 + adapter F04 đã được bổ sung trong [bản sửa runtime](CUSTOMER-CONTRACT-RUNTIME-FIX.md). Các mục I01/I03 bên dưới mô tả thời điểm bàn giao trước bản sửa; phần F05 giá, F08 và các điểm nối khác vẫn cần thực hiện.
+> **Cập nhật 16/11/2026:** đã nhận Customer `9abb8a0` và nối F02–F04. Xem [kết quả tích hợp hiện tại](F02-F04-INTEGRATION-RESULT.md); các mô tả adapter/contributor Customer cũ bên dưới là lịch sử, không dùng để đăng ký DI.
+
+> **Lịch sử bản sửa runtime:** API Customer/lookup Catalog và public query submit requirements F01 + adapter F04 đã được bổ sung trong [bản sửa runtime](CUSTOMER-CONTRACT-RUNTIME-FIX.md). Các mục I01/I03 bên dưới mô tả thời điểm bàn giao trước bản sửa; phần F05 giá, F08 và các điểm nối khác vẫn cần thực hiện.
 
 ## 1. Đọc trước khi nhận việc
 
@@ -18,15 +20,15 @@ Nguồn nghiệp vụ: [F04-contract-addendum.md](../../F04-contract-addendum.md
 
 | Phần | Implementation chính | Giới hạn |
 |---|---|---|
-| CRUD, submit, cancel, clone, version/diff, metadata, permission/scope | [ContractCommandService](../src/Contract/PortFlow.Contract/Application/ContractCommandService.cs), [AddendumCommandService](../src/Contract/PortFlow.Contract/Application/AddendumCommandService.cs), [controllers](../src/Contract/PortFlow.Contract/Web) | Submit còn thiếu adapter cấu hình thật |
+| CRUD, submit, cancel, clone, version/diff, metadata, permission/scope | [ContractCommandService](../src/Contract/PortFlow.Contract/Application/ContractCommandService.cs), [AddendumCommandService](../src/Contract/PortFlow.Contract/Application/AddendumCommandService.cs), [controllers](../src/Contract/PortFlow.Contract/Web) | Đã có IdentitySubmitRequirementsAdapter thật; không đồng nghĩa các dependency khác đã hoàn tất |
 | Guard phụ lục, thứ tự ngày, slot cùng ngày, gia hạn | [AddendumRules](../src/Contract/PortFlow.Contract/Application/AddendumRules.cs) | PRICE_CHANGE cần preflight thật |
 | Apply, checkpoint, lịch sử đoạn hiệu lực | [ContractTimeline](../src/Contract/PortFlow.Contract/Application/ContractTimeline.cs), [ContractQueryService](../src/Contract/PortFlow.Contract/Application/ContractQueryService.cs), [AddendumApplier](../src/Contract/PortFlow.Contract/Application/AddendumApplier.cs) | Query khoảng còn internal; legacy cần reconcile |
 | PDF bất biến theo revision, snapshot, SHA-256 | [ContractDocumentService](../src/Contract/PortFlow.Contract/Application/ContractDocumentService.cs), [ApprovedDocument](../src/Contract/PortFlow.Contract/Infrastructure/ApprovedDocument.cs) | Không dựng lại bản chính legacy bị thiếu |
-| Chính sách attachment, khóa upload/submit/approval | [ContractContributors](../src/Contract/PortFlow.Contract/Application/ContractContributors.cs) | API đọc danh sách attachment phụ lục còn thiếu |
+| Chính sách attachment, khóa upload/submit/approval | [ContractContributors](../src/Contract/PortFlow.Contract/Application/ContractContributors.cs) | GET/list phụ lục đã trả attachments, UI đọc lại sau reload |
 | Resolve/pin submit config và kiểm outcome | [ContractSubmissionPolicy](../src/Contract/PortFlow.Contract/Application/ContractSubmissionPolicy.cs), [ApprovalHandlers](../src/Contract/PortFlow.Contract/Application/ApprovalHandlers.cs) | Internal seam chưa phải public contract được nhóm thống nhất |
 | Lifecycle ký và binding session–revision–artifact | [ContractSigningLifecycle](../src/Contract/PortFlow.Contract/Application/ContractSigningLifecycle.cs) | Chưa có public handler F08, signers và session adapter thật |
 | Lifecycle job nhiều batch, xử lý từng item | [ContractLifecycleJob](../src/Contract/PortFlow.Contract/Infrastructure/ContractLifecycleJob.cs) | Cần bố trí lịch production duy nhất |
-| Frontend đồng bộ F04 | [thư mục contracts](../../portflow-web/src/features/contracts) | Lookup và tích hợp thật chưa đủ để chạy toàn bộ form |
+| Frontend đồng bộ F04 | [thư mục contracts](../../portflow-web/src/features/contracts) | Lookup Customer/Catalog đã có; PRICE_CHANGE và ký còn dependency thật |
 
 ## 3. Bảng giao việc còn lại
 
@@ -43,7 +45,7 @@ Mức ưu tiên gắn với luồng: P0 = chặn luồng được nêu hoặc ti
 | I07 | P1; cần trước vận hành tự động | F11 + host/F04 | Một lịch lifecycle production, retry/giám sát |
 | I08 | P1 thông báo | F00/F09/F11 + người nhận F04 | Payload, reminder publisher, dedup và outbox atomic |
 | I09 | P0 nghiệm thu NFR-04 | F00/F10 + người nhận F04 | Audit đồng bộ trong transaction và root resolver |
-| I10 | P1; ảnh hưởng luồng yêu cầu tệp phụ lục | F00/F04 + frontend | API đọc attachment ADDENDUM và hiển thị lại tệp cũ |
+| I10 | P1; ảnh hưởng luồng yêu cầu tệp phụ lục | F00/F04 + frontend | Đã bổ sung attachments vào response F04 và UI; kiểm hồi quy khi đổi shared |
 | I11 | P0 nếu dùng dữ liệu cũ | Người deploy + F04 + owner dữ liệu | Migration và reconcile có bằng chứng |
 | I12 | P0 nghiệm thu toàn bộ | Các owner + frontend/test | Kiểm thử E2E với dependency thật |
 
@@ -51,30 +53,7 @@ Khi nhận việc, ghi người phụ trách và PR thực hiện vào bảng n�
 
 ## 4. I01 — Cấu hình hồ sơ F01 → F04
 
-**Đã có:** `IDocumentTypeQuery.GetAsync` trả `DocumentTypeInfo(Code, Name, RequiresESign, WorkflowKey, Active)` trong [Identity.Api/Queries.cs](../src/Identity/PortFlow.Identity.Api/Queries.cs). DTO này **chưa chứa submit requirements**.
-
-Seam hiện có trong assembly `PortFlow.Contract`:
-
-```csharp
-internal sealed record SubmitRequirements(bool RequireAttachment, IReadOnlyList<string> RequiredFields);
-internal interface ISubmitRequirementsSource
-{
-    Task<SubmitRequirements?> OverrideAsync(string documentType, CancellationToken ct);
-}
-```
-
-**Cần làm:**
-
-1. F01 cung cấp public query/DTO có kiểu trong `PortFlow.Identity.Api`; tên/chữ ký mới cần nhóm thống nhất. Phân biệt không có override với lỗi đọc cấu hình.
-2. Người nhận F04 viết adapter ngay trong assembly F04, gọi public query F01 rồi map sang seam trên; đăng ký scoped trong [ContractModule](../src/Contract/PortFlow.Contract/ContractModule.cs) hoặc phương thức đăng ký của adapter.
-3. `null` chỉ có nghĩa F01 đã xác nhận không có override. Timeout, lỗi cấu hình hoặc thiếu provider phải trả lỗi; không map thành `null`, danh sách rỗng hoặc thành công mặc định.
-4. Giữ snapshot theo revision và validation độc lập `RequireAttachment`/`RequiredFields`. Không đọc bảng F01 từ F04.
-
-Field hiện hỗ trợ: CONTRACT = `customerId,title,effectiveFrom,effectiveTo,value,currency,paymentTerms,serviceTerms,services`; ADDENDUM = `type,effectiveFrom,changes`. Mở rộng tên field phải có mapping/validation và test tương ứng, không âm thầm bỏ qua field lạ.
-
-**Hiện tượng trước khi nối:** submit CONTRACT/ADDENDUM thiếu adapter trả `409 CTR_INVALID_STATE`; detail có thể bỏ action SUBMIT. Không sửa frontend để giả lập submit thành công.
-
-**Nghiệm thu:** không override dùng default CONTRACT có tệp **hoặc** serviceTerms; requireAttachment=true không bị serviceTerms né; field bắt buộc thiếu trả lỗi; cấu hình sai/lỗi dependency rollback, không tăng revision hoặc tạo workflow. Test cấu hình đổi trong review vẫn dùng snapshot đã pin.
+Đã có public `IDocumentSubmitRequirementsQuery`, implementation F01 và `IdentitySubmitRequirementsAdapter` trong F04. Không cần người sau viết lại adapter. `{}` có nghĩa không override; cấu hình sai/thiếu field hoặc lỗi đọc không được giả thành không override. Snapshot cấu hình vẫn pin theo revision. Các integration mới F02–F04 dùng adapter thật, xem báo cáo kiểm chứng hiện tại.
 
 ## 5. I02 — F03 và duyệt cuối
 
@@ -102,7 +81,7 @@ Nguồn đầy đủ của request/type: [lookups.ts](../../portflow-web/src/fea
 
 F02/F05 chịu trách nhiệm permission/scope của API mình. Frontend cần kiểm tra quyền lookup; không bắt người có quyền F04 phải có quyền khác một cách ngầm định. Frontend hiện đã tránh gọi lookup khách hàng khi thiếu `Customer.Read`, và cho backend xác minh trạng thái nếu chưa biết.
 
-Host hiện đăng ký các adapter; khi owner bổ sung module đầy đủ cần tránh đăng ký trùng hoặc làm mất implementation thật. [CustomerQueryAdapter](../src/Customer/PortFlow.Customer/CustomerQueryAdapter.cs) và [ContractServiceCatalogAdapter](../src/Pricing/PortFlow.Pricing/ContractServiceCatalogAdapter.cs) nằm trong module sở hữu dữ liệu; giữ SQL ở đó, không chuyển sang F04. F05 cần cung cấp tên hiển thị thật cho snapshot PDF.
+Host dùng `AddPortFlowCustomer` cho một implementation `ICustomerQuery` và một CustomerController. `CustomerSummary` giữ đầy đủ địa chỉ/người đại diện cho snapshot/PDF. Không dùng CustomerHttp/CustomerQueryAdapter cũ. `IContractQuery` là một interface partial; chỉ `ContractQueryService` được đăng ký, delegate overview/page/IDs qua `ContractCustomerQuery` có actor và scope. Customer overview dùng DTO F02 và alerts có kiểu; FE map sang view model. Không đăng ký contributor local cũ không lọc phòng sở hữu HĐ.
 
 **Nghiệm thu:** tìm/chọn KH ACTIVE và dịch vụ thật; KH SUSPENDED chặn tạo/clone/submit HĐ mới nhưng không tự chặn phụ lục hiện hữu; lookup lỗi hiển thị lỗi; resolve trả gap rõ, không đổi dependency lỗi thành “không có giá”.
 
@@ -201,7 +180,7 @@ Root CONTRACT là chính nó; ADDENDUM quy về hợp đồng cha qua resolver F
 
 Route hiện có ở [AttachmentController](../src/PortFlow.Shared/Attachment/AttachmentController.cs): upload multipart `POST /api/v1/attachments`; tải `GET /api/v1/attachments/{id}/download-url`. Giữ read permission `Contract.Read` và scope cha cho CONTRACT/ADDENDUM; upload theo permission hiện có. File tối đa 25 MB; PDF/DOCX/XLSX/PNG/JPG/JPEG theo validation backend.
 
-Contract detail đã trả attachments. Addendum response chưa trả attachments và chưa có public route list attachment. Frontend [AddendumDetailPage](../../portflow-web/src/features/contracts/pages/AddendumDetailPage.tsx) chỉ hiển thị file vừa upload trong phiên, đã ghi giới hạn trên UI; không phải danh sách đầy đủ từ DB.
+Contract detail và Addendum GET/list đều trả attachments. Frontend AddendumDetailPage đọc danh sách thật sau reload, giữ trạng thái upload tạm và đồng bộ lại dữ liệu server. Quyền/scope vẫn kiểm theo hợp đồng cha trước khi trả danh sách.
 
 F00/F04 cần chọn API list được bảo vệ quyền hoặc bổ sung response sau khi thống nhất public contract. F04 chỉ truy cập attachment qua `IAttachmentService`, không đọc bảng shared trực tiếp. Frontend thay state tạm bằng query thật, invalidate sau upload/submit/duyệt/hủy; dữ liệu lỗi không được hiển thị như không có file.
 

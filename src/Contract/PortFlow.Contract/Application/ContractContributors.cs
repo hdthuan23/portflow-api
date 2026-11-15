@@ -1,8 +1,6 @@
 using Microsoft.Extensions.Logging;
-using NodaTime;
 using PortFlow.Contract.Domain;
 using PortFlow.Contract.Infrastructure;
-using PortFlow.Customer.Api;
 using PortFlow.Customer.Api.Events;
 using PortFlow.Identity.Api;
 using PortFlow.Shared.Attachment;
@@ -61,20 +59,4 @@ public sealed class CustomerSuspendedListener(ContractReadRepository reads, ILog
         if (drafts > 0)
             log.LogWarning("Customer {Code} suspended: {Drafts} draft contract(s) can no longer be submitted", e.Code, drafts);
     }
-}
-
-public sealed class ContractOverviewContributor(ContractReadRepository reads) : ICustomerOverviewContributor
-{
-    public string Section => "contracts";
-    public string RequiredPermission => "Contract.Read";
-
-    public async Task<OverviewSection> ContributeAsync(Guid id, LocalDate today, CancellationToken ct = default)
-    {
-        var counts = await reads.CountByStatusAsync(id, ct);
-        var latest = await reads.ListByCustomerAsync(id, 10, ct);
-        var warnings = (await reads.ListExpiringAsync(today.PlusDays(31), id, ct)).Select(c => new OverviewWarning("CONTRACT_EXPIRING", "CONTRACT", c.Id, c.Number, c.EffectiveTo, Period.DaysBetween(today, c.EffectiveTo))).ToList();
-        return new(new ContractsOverview(counts.Values.Sum(), counts, latest), warnings);
-    }
-
-    public sealed record ContractsOverview(long Total, IReadOnlyDictionary<string, long> ByStatus, IReadOnlyList<PortFlow.Contract.Api.ContractSummary> Items);
 }

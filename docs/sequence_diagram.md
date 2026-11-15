@@ -1,6 +1,6 @@
 # F04 — Sequence diagram Hợp đồng và Phụ lục
 
-Bản đối chiếu nguồn và code workspace ngày **07/11/2026**. Tách từ [F04-BUSINESS-DESIGN-EXPLAINED.md](F04-BUSINESS-DESIGN-EXPLAINED.md), có hiệu chỉnh và bổ sung trong **file mới này**. Tài liệu gốc, code, Jira và database không thay đổi.
+Bản đối chiếu nguồn và code workspace ngày **07/11/2026**, cập nhật kết nối F02–F04 ngày **16/11/2026**. Tách từ [F04-BUSINESS-DESIGN-EXPLAINED.md](F04-BUSINESS-DESIGN-EXPLAINED.md), có hiệu chỉnh và bổ sung trong **file mới này**. Tài liệu gốc, code, Jira và database không thay đổi.
 
 ## Kết quả rà soát
 
@@ -907,7 +907,7 @@ Không tự bắt buộc If-Match nếu code hiện cho phép thiếu. Không ca
 
 ### S26 — Khách hàng tạm ngưng và phần F04 phản ứng
 
-**Hiện trạng:** Listener F04 và các guard đã có; delivery cần publisher F02 tương ứng.
+**Hiện trạng 16/11/2026:** F02 publisher/history/outbox và listener F04 đã nối; guard giữ khóa Customer trong transaction F04.
 
 Không hủy hợp đồng đang có hiệu lực chỉ vì khách hàng tạm ngưng. F04 kiểm điều kiện ở thao tác tạo/clone/submit, không tự sửa dữ liệu khách hàng.
 
@@ -918,13 +918,14 @@ sequenceDiagram
     participant C as Listener và command F04
     participant Q as ICustomerQuery
     participant DB as Dữ liệu F04
-    K->>E: CustomerSuspended nếu publisher và đích đã đăng ký
+    K->>E: CustomerSuspended cùng transaction Customer + history + outbox
     E->>C: CustomerSuspended sau commit F02
     C->>DB: Đọc hợp đồng của khách hàng, đếm nháp và yêu cầu sửa trong tập đọc
     C->>C: Ghi cảnh báo log, không đổi trạng thái hợp đồng
     Note over C: Listener hiện đọc tối đa 1000 hồ sơ, không phải notification hoàn chỉnh
-    C->>Q: Khi tạo, clone hoặc gửi hợp đồng, hỏi IsActive
-    Q-->>C: false khi khách hàng không ACTIVE
+    C->>Q: Khi tạo, clone, đổi KH hoặc gửi, EnsureCanSignNewContractAsync
+    Q->>Q: FOR SHARE giữ khóa KH đến commit F04
+    Q-->>C: Lỗi nếu không tồn tại hoặc không ACTIVE
     C-->>C: Chặn thao tác hợp đồng tương ứng
     Note over C: Không chặn phụ lục chỉ vì khách hàng suspended, vẫn kiểm các điều kiện riêng
 ```
@@ -1028,7 +1029,7 @@ Thứ tự loại là thứ tự batch/fold chuẩn, không phải guard cấm t
 | Bàn giao Pricing/Volume/Billing, readiness | S13, S16 |
 | Scheduler, nhắc hạn, notification và audit | S08, S17, S18 |
 | Idempotency, stale version, malformed If-Match, transaction | S25, S24 và nhánh lỗi của S02/S06/S09/S14 |
-| Khách hàng suspended và contributor thông tin hợp đồng | S26; contributor là truy vấn tổng hợp, không thêm transition |
+| Khách hàng suspended và query overview thông tin hợp đồng | S26; query có actor và scope, chỉ tổng hợp, không thêm transition |
 
 Bảng bao phủ các use case F04 và điểm nối nêu trong nguồn; không coi mỗi biến thể dữ liệu là một use case mới. Không bổ sung endpoint clone phụ lục, xóa phụ lục, ký phụ lục, reconcile dữ liệu cũ hoặc ký production chưa có. Các sơ đồ tích hợp chỉ mô tả phần cần phối hợp, không tự quyết định nghiệp vụ của module khác.
 
@@ -1050,3 +1051,26 @@ Không chạy backend/provider/DB hoặc sửa code trong lần rà soát này. 
 - 57 link nguồn tương đối đều trỏ tới file tồn tại. Không xác nhận mọi trình xem Markdown sẽ dùng cùng phiên bản Mermaid; anchor phụ thuộc trình xem.
 - Hash tài liệu explained gốc giữ nguyên trước/sau. Không chỉnh code, cấu hình repo, migration, DB hoặc Jira.
 - Bản `sequence_diagram.html` đi kèm nhúng sẵn SVG: mở bằng trình duyệt để xem, không cần mạng hay extension Mermaid. Bản `.md` chứa giải thích và link nguồn đầy đủ; link nguồn cần giữ cùng cấu trúc repo khi gửi.
+
+
+### S29 — Customer overview qua public query F04
+
+```mermaid
+sequenceDiagram
+    actor U as Người dùng
+    participant K as Customer API
+    participant Q as CustomerOverviewQuery
+    participant C as IContractQuery
+    participant D as Dữ liệu F04
+    U->>K: GET customers/id/overview
+    K->>Q: Kiểm Customer.Read và scope KH
+    Q->>C: OverviewByCustomerAsync với actor, scope riêng
+    C->>D: Counts, items và expiringSoon theo phòng sở hữu HĐ
+    D-->>C: Chỉ hồ sơ được phép đọc
+    C-->>Q: CustomerContracts
+    Q-->>K: DTO contracts, alerts có ID/ngày, warnings
+    K-->>U: FE map DTO và dựng link đến hợp đồng
+    Note over Q: Các nhánh khác giữ nguyên query F02, thiếu provider trả null và warning
+```
+
+Không dùng contributor local cũ không lọc scope. Addendum GET/list hiện trả attachments qua IAttachmentService, UI hiển thị được sau reload.
