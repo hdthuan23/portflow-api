@@ -1,4 +1,7 @@
 using PortFlow.Identity;
+using PortFlow.Customer;
+using PortFlow.Contract.Infrastructure;
+using PortFlow.Pricing.Infrastructure;
 using PortFlow.Shared;
 using PortFlow.Shared.Config;
 using PortFlow.Workflow;
@@ -13,6 +16,9 @@ builder.Configuration.AddLegacyEnvironmentVariables();
 
 builder.AddPortFlowShared();
 builder.AddPortFlowIdentity();
+builder.AddPortFlowCustomer();
+builder.Services.AddContractCustomerQueries();
+builder.Services.AddPriceListCustomerQueries();
 builder.AddPortFlowWorkflow();
 
 var app = builder.Build();
