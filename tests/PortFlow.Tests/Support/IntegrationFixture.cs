@@ -1,12 +1,16 @@
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Networks;
+
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+
 using Npgsql;
+
 using PortFlow.Tests.Support.Fixture;
 using PortFlow.Tests.Support.Security;
+
 using Testcontainers.Minio;
 using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
@@ -85,8 +89,14 @@ public class IntegrationFixture : IAsyncLifetime
         ["Portflow:Jobs:Enabled"] = "false",
     };
 
-    protected virtual void ConfigureServices(IServiceCollection services) =>
+    protected virtual void ConfigureServices(IServiceCollection services)
+    {
         services.AddHttpClient("portflow-jwks").ConfigurePrimaryHttpMessageHandler(() => new TestJwtIssuer.JwksHandler());
+        services.AddSingleton<PortFlow.Shared.Time.IBusinessClock, PortFlow.Tests.Contract.ContractTestClock>();
+        // Explicit test-only preflight. Production has no fake success implementation.
+        services.AddScoped<PortFlow.Contract.Application.IPriceChangePreflight, PortFlow.Tests.Contract.TestPriceChangePreflight>();
+        services.AddScoped<PortFlow.Contract.Application.ISubmitRequirementsSource, PortFlow.Tests.Contract.TestSubmitRequirementsSource>();
+    }
 
     private async Task MigrateAsync()
     {

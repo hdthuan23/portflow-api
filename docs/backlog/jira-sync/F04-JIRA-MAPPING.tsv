@@ -1,0 +1,56 @@
+Loại	Mã backlog	Mã Jira	Tên công việc	Sprint	Trạng thái theo backlog	Trạng thái Jira	Đường dẫn	Mã Jira cha
+Story	PB-F04-01	SCRUM-37	Hợp đồng nháp	F04 Sprint 01	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-37	SCRUM-9
+Story	PB-F04-02	SCRUM-38	Tra cứu hợp đồng	F04 Sprint 01	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-38	SCRUM-9
+Story	PB-F04-03	SCRUM-282	Tài liệu và bản xem trước	F04 Sprint 03	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-282	SCRUM-9
+Story	PB-F04-04	SCRUM-39	Gửi duyệt và phiên bản	F04 Sprint 02	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-39	SCRUM-9
+Story	PB-F04-05	SCRUM-283	Phê duyệt và làm lại hợp đồng	F04 Sprint 02	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-283	SCRUM-9
+Story	PB-F04-06	SCRUM-284	Bản chính hợp đồng và phụ lục	F04 Sprint 03	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-284	SCRUM-9
+Story	PB-F04-07	SCRUM-41	Phụ lục điều khoản thanh toán	F04 Sprint 03	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-41	SCRUM-9
+Story	PB-F04-08	SCRUM-42	Phụ lục bổ sung dịch vụ	F04 Sprint 03	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-42	SCRUM-9
+Story	PB-F04-09	SCRUM-285	Gia hạn hợp đồng	F04 Sprint 03	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-285	SCRUM-9
+Story	PB-F04-10	SCRUM-286	Phụ lục thay đổi giá	F04 Sprint 04	Cần làm rõ	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-286	SCRUM-9
+Story	PB-F04-11	SCRUM-287	Hủy hợp đồng và rút phụ lục	F04 Sprint 03	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-287	SCRUM-9
+Story	PB-F04-12	SCRUM-288	Tra cứu lịch sử hiệu lực và điều khoản hợp đồng	F04 Sprint 04	Cần làm rõ	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-288	SCRUM-9
+Story	PB-F04-13	SCRUM-289	Kết nối ký hợp đồng	F04 Sprint 04	Cần làm rõ	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-289	SCRUM-9
+Story	PB-F04-14	SCRUM-290	Nhắc hạn hợp đồng	F04 Sprint 04	Cần làm rõ	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-290	SCRUM-9
+Story	PB-F04-15	SCRUM-291	Nhật ký thay đổi	F04 Sprint 04	Cần làm rõ	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-291	SCRUM-9
+Story	PB-F04-16	SCRUM-292	Kiểm thử, nghiệm thu và bàn giao	F04 Sprint 05	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-292	SCRUM-9
+Story	PB-F04-17	SCRUM-40	Theo dõi và xử lý hiệu lực	F04 Sprint 04	Sẵn sàng	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-40	SCRUM-9
+Subtask	TASK-F04-01	SCRUM-293	Thiết kế dữ liệu hợp đồng, phụ lục và các quy tắc dữ liệu cơ bản; kiểm tra cách chạy phần hợp đồng.	F04 Sprint 01	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-293	SCRUM-37
+Subtask	TASK-F04-02	SCRUM-294	Hoàn thiện tạo, sửa, xóa nháp và chọn khách hàng đang hoạt động, dịch vụ hợp lệ.	F04 Sprint 01	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-294	SCRUM-37
+Subtask	TASK-F04-03	SCRUM-295	Hoàn thiện danh sách, tìm kiếm, bộ lọc, phân trang và xem chi tiết hợp đồng theo quyền.	F04 Sprint 01	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-295	SCRUM-38
+Task	TASK-F04-05	SCRUM-296	Cho xem trước hợp đồng nháp từ nội dung vừa nhập và nhận biết rõ đây chưa phải bản chính.	F04 Sprint 01	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-296	SCRUM-9
+Subtask	TASK-F04-14	SCRUM-297	Hoàn thiện biểu mẫu và thông báo lỗi cơ bản; thống nhất tiền tệ, ngày, giá trị, thanh toán với phần xử lý.	F04 Sprint 01	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-297	SCRUM-37
+Task	TASK-F04-04	SCRUM-298	Hoàn thiện tải lên, đọc và tải xuống tài liệu hợp đồng; chặn thêm tệp khi hồ sơ đã gửi duyệt.	F04 Sprint 02	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-298	SCRUM-9
+Subtask	TASK-F04-06	SCRUM-299	Kiểm tra điều kiện gửi, lưu nội dung từng lần gửi và kết nối mở đúng một quy trình duyệt.	F04 Sprint 02	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-299	SCRUM-39
+Subtask	TASK-F04-07	SCRUM-300	Hoàn thiện duyệt từng bước, yêu cầu sửa và gửi lại hợp đồng; hiển thị người đang giữ hồ sơ.	F04 Sprint 02	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-300	SCRUM-283
+Subtask	TASK-F04-08	SCRUM-301	Hoàn thiện từ chối kết thúc quy trình duyệt và nhân bản hợp đồng thành hồ sơ mới có liên kết nguồn.	F04 Sprint 02	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-301	SCRUM-283
+Task	TASK-F04-09	SCRUM-302	Hoàn thiện lưu bản chính khi duyệt cuối và đọc lại đúng văn bản đã duyệt.	F04 Sprint 02	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-302	SCRUM-9
+Subtask	TASK-F04-19	SCRUM-303	Thống nhất với Thuận người được gửi lại và cách xử lý khi cấu hình yêu cầu ký thay đổi trong lúc duyệt.	F04 Sprint 02	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-303	SCRUM-283
+Subtask	TASK-F04-29	SCRUM-304	Cho xem lịch sử duyệt, các lần gửi và so sánh nội dung; đổi tiêu đề quản lý mà không đổi bản chính.	F04 Sprint 02	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-304	SCRUM-39
+Task	TASK-F04-30	SCRUM-305	Kiểm tra và demo Sprint 02: gửi, trả sửa, gửi lại, duyệt cuối, từ chối, nhân bản và xem bản chính.	F04 Sprint 02	Chưa bắt đầu	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-305	SCRUM-9
+Subtask	TASK-F04-10	SCRUM-306	Hoàn thiện tạo, sửa, gửi, duyệt và áp dụng phụ lục điều khoản thanh toán theo ngày.	F04 Sprint 03	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-306	SCRUM-41
+Subtask	TASK-F04-11	SCRUM-307	Hoàn thiện phụ lục thêm dịch vụ, kiểm dịch vụ trùng và lưu ngày bắt đầu cùng phụ lục nguồn.	F04 Sprint 03	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-307	SCRUM-42
+Subtask	TASK-F04-12	SCRUM-308	Hoàn thiện gia hạn trong thời gian cho phép, tối đa một đề nghị chưa hoàn tất và giữ lịch sử khoảng gián đoạn.	F04 Sprint 03	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-308	SCRUM-285
+Subtask	TASK-F04-13	SCRUM-309	Hoàn thiện hủy hợp đồng và rút phụ lục đúng quyền, lý do và điều kiện; xử lý các phụ lục liên quan khi hủy hợp đồng.	F04 Sprint 03	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-309	SCRUM-287
+Subtask	TASK-F04-15	SCRUM-310	Hiển thị lại tài liệu phụ lục sau tải lại trang; kiểm thêm tệp, tải xuống và xem trước đúng quyền.	F04 Sprint 03	Chưa bắt đầu	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-310	SCRUM-282
+Task	TASK-F04-16	SCRUM-311	Hoàn thiện tra cứu lịch sử hiệu lực, dịch vụ và điều khoản hợp đồng tại một ngày.	F04 Sprint 03	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-311	SCRUM-9
+Task	TASK-F04-17	SCRUM-312	Hoàn thiện tự áp dụng phụ lục đến hạn, bắt đầu hiệu lực và hết hạn hợp đồng đúng điều kiện.	F04 Sprint 03	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-312	SCRUM-9
+Task	TASK-F04-18	SCRUM-313	Kiểm thử tự động các điều kiện ngày, lịch sử, bản chính, gia hạn và hủy để phát hiện sai sót nghiệp vụ.	F04 Sprint 03	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-313	SCRUM-9
+Task	TASK-F04-31	SCRUM-314	Kiểm tra quy tắc chung của phụ lục: ngày không hồi tố, thứ tự duyệt/áp dụng và các đề nghị cùng ngày.	F04 Sprint 03	Hoàn tất	Done	https://group4-portflow.atlassian.net/browse/SCRUM-314	SCRUM-9
+Task	TASK-F04-32	SCRUM-315	Kiểm tra và demo Sprint 03: phụ lục thanh toán, thêm dịch vụ, gia hạn, hủy và lịch sử trước/sau thay đổi.	F04 Sprint 03	Chưa bắt đầu	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-315	SCRUM-9
+Subtask	TASK-F04-20	SCRUM-316	Kết nối kiểm tra phụ lục đổi giá với phần quản lý giá khi gửi duyệt và duyệt cuối.	F04 Sprint 04	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-316	SCRUM-286
+Subtask	TASK-F04-21	SCRUM-317	Chuyển thay đổi giá đã đến ngày sang quản lý giá, nhận kết quả và phối hợp chặn tính thanh toán khi giá chưa cập nhật.	F04 Sprint 04	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-317	SCRUM-286
+Subtask	TASK-F04-22	SCRUM-318	Kết nối module ký của Hoàng: đúng người, bản chính, phiên ký và kết quả; chỉ có hiệu lực khi đủ ngày và ký.	F04 Sprint 04	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-318	SCRUM-289
+Subtask	TASK-F04-23	SCRUM-319	Kết nối thử ký lại khi phiên ký lỗi, hủy phiên liên quan và xử lý kết quả ký trùng, cũ hoặc đến muộn.	F04 Sprint 04	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-319	SCRUM-289
+Subtask	TASK-F04-24	SCRUM-320	Cung cấp tra cứu lịch sử hiệu lực, dịch vụ và điều khoản hợp đồng theo ngày hoặc kỳ; kiểm tra kết nối với phần của Khánh và Bảo.	F04 Sprint 04	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-320	SCRUM-288
+Subtask	TASK-F04-25	SCRUM-321	Kết nối dữ liệu hợp đồng với lịch tự động và thông báo để nhắc đúng mốc, người nhận và ngày kết thúc.	F04 Sprint 04	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-321	SCRUM-290
+Subtask	TASK-F04-26	SCRUM-322	Kết nối nhật ký thay đổi hợp đồng và phụ lục với phần của Khánh; kiểm quyền xem và việc lưu nhất quán.	F04 Sprint 04	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-322	SCRUM-291
+Task	TASK-F04-33	SCRUM-323	Kiểm tra nhiều người cùng thao tác, bản sửa đã cũ, gửi lặp và kết nối tạm lỗi; cải thiện thông báo và cách thử lại.	F04 Sprint 04	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-323	SCRUM-9
+Task	TASK-F04-34	SCRUM-324	Kiểm tra và demo Sprint 04: ký qua module, giá mới, dữ liệu cho thanh toán, nhắc hạn và nhật ký; thử ít nhất một lỗi.	F04 Sprint 04	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-324	SCRUM-9
+Subtask	TASK-F04-27	SCRUM-325	Kiểm thử toàn bộ luồng F04 cùng các phần đã nối và xử lý lỗi còn lại trước nghiệm thu.	F04 Sprint 05	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-325	SCRUM-292
+Subtask	TASK-F04-28	SCRUM-326	Hoàn thiện tài liệu quy tắc nghiệp vụ, thiết kế dữ liệu, sơ đồ xử lý, hướng dẫn khởi chạy, sử dụng và bàn giao F04.	F04 Sprint 05	Đang làm	In Progress	https://group4-portflow.atlassian.net/browse/SCRUM-326	SCRUM-292
+Subtask	TASK-F04-35	SCRUM-327	Thử triển khai trên môi trường riêng và kiểm dữ liệu cũ thiếu bản chính hoặc lịch sử; lập hướng dẫn xử lý.	F04 Sprint 05	Chưa bắt đầu	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-327	SCRUM-292
+Subtask	TASK-F04-36	SCRUM-328	Kiểm tra lại quyền theo tài khoản, phạm vi hồ sơ, tải tài liệu và nhật ký ở toàn bộ luồng nghiệm thu.	F04 Sprint 05	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-328	SCRUM-292
+Subtask	TASK-F04-37	SCRUM-329	Tổng duyệt với nhóm, lấy xác nhận nghiệm thu và chuẩn bị bản demo cuối cùng cho giáo viên.	F04 Sprint 05	Chưa bắt đầu	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-329	SCRUM-292
+Subtask	TASK-F04-38	SCRUM-330	Chạy lại toàn bộ kiểm thử tự động và kiểm tra ứng dụng sau các thay đổi tích hợp, ghi kết quả của bản bàn giao.	F04 Sprint 05	Chờ xử lí	To Do	https://group4-portflow.atlassian.net/browse/SCRUM-330	SCRUM-292

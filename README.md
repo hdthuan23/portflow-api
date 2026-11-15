@@ -1,7 +1,9 @@
 # PortFlow API (.NET 10)
 
 Bản .NET của `../portflow` (Spring Boot 4.1), map 1:1 theo module Spring Modulith. Đã port **F00 – Foundation**,
-**F01 – Identity & AuthZ** và **F03 – Workflow** (`docs/specs/` bên repo Java); các module còn lại mới có khung project.
+**F01 – Identity & AuthZ**, **F03 – Workflow** và **F04 – Contract & Addendum**; các module còn lại mới có khung project hoặc read adapter phục vụ F04.
+
+Chi tiết phạm vi map F04, điểm nối và những hành vi Java được giữ nguyên: [docs/F04-MAPPING.md](docs/F04-MAPPING.md).
 
 `db/` chứa **toàn bộ** migration Flyway của bản Java (kể cả bảng của module chưa port) để schema giống hệt và
 không vướng `outOfOrder=false` khi port dần các module sau.
@@ -97,8 +99,27 @@ xem `infra/keycloak/README.md` (user mẫu `sales01`…`admin`, mật khẩu `Po
 - API module là async (`Task<...>`) và trả `null` thay cho `Optional`.
 - `GET /api/v1/users/lookup` thiếu `role` → 400 `SYS_BAD_REQUEST` như Java; lỗi model binding khác → 422.
 - Endpoint F00 đã có phân quyền như Java: outbox cần `System.Admin`, đính kèm cần đăng nhập, `/actuator/prometheus` cần đăng nhập.
-- Chưa có module hồ sơ nào (Contract, Pricing…) đăng ký `IApprovableDocumentHandler`, nên chưa trình duyệt được hồ sơ thật;
-  kích hoạt định nghĩa cho loại hồ sơ chưa có handler sẽ báo lỗi V7.
+- Contract và Addendum đã đăng ký `IApprovableDocumentHandler`, dùng workflow thật. Pricing/Billing chưa có handler;
+  kích hoạt định nghĩa cho loại hồ sơ chưa có handler vẫn báo lỗi V7.
 - **Chỉ dev (không có bên Java):** `Portflow:Workflow:Demo:Enabled=true` (bật sẵn trong `compose.yaml` qua
   `WORKFLOW_DEMO_ENABLED`, và profile `dev`) đăng ký loại hồ sơ `DEMO` + `POST /api/v1/dev/workflow-demo` để thử luồng
   duyệt F03 trên UI. Tắt mặc định; khi tắt endpoint trả 404. Bỏ đi khi đã port module hồ sơ thật.
+
+## Map Java → .NET (contract & addendum, F04)
+
+- `src/Contract/PortFlow.Contract.Api`: query/lifecycle/catalog ports, DTO và event payload theo bản Java.
+- `src/Contract/PortFlow.Contract`: domain, EF Core trên schema Flyway hiện hữu, API, workflow callbacks, phiên bản/diff,
+  điều khoản theo ngày, attachment policies, customer overview, PDF và lifecycle job.
+- `CustomerQueryAdapter` và `ContractServiceCatalogAdapter` chỉ đọc dữ liệu tham chiếu; không triển khai toàn F02/F05.
+- PDF dùng PDFsharp/MigraDoc với font DejaVu đóng gói sẵn; nội dung/chức năng tương đương, layout/bytes khác OpenPDF.
+- E-Sign service, Notification, kho Audit, Pricing consumer vẫn thuộc module khác. Các vấn đề nghiệp vụ của Java
+  chưa được sửa trong lần map này; xem tài liệu F04 mapping.
+
+Kiểm thử F04:
+
+```bash
+dotnet test --filter 'FullyQualifiedName~PortFlow.Tests.Contract'   # có integration test, cần Docker
+```
+
+Nếu Testcontainers không tự nhận Docker Desktop trên macOS, đặt `DOCKER_HOST` tới socket Docker đang dùng
+(ví dụ `unix://$HOME/.docker/run/docker.sock`).
