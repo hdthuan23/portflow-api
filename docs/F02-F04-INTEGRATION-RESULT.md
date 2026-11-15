@@ -44,3 +44,8 @@ Không đồng nghĩa toàn hệ thống đã nghiệm thu: Billing provider th�
 Các test F04 đã có có thể dùng fake preflight/signing evidence để kiểm domain/lifecycle. Kết quả 514 test không chứng minh provider ký hay Billing thật chạy được. Các luồng UI chưa đi qua browser phải phân biệt với backend integration/API mock. Không nghiệm thu toàn F04 hoặc đổi backlog/Jira thành Done trong đợt này.
 
 Nguồn nghiệp vụ tiếp tục là F02-customer.md và F04-contract-addendum.md đang dùng trong workspace. Nếu nhóm có phiên bản mới hơn, phải đối chiếu lại; các liên kết tới repo frontend yêu cầu clone hai repo cạnh nhau.
+
+
+## Bổ sung chạy local ngày 16/11/2026
+
+Đã khởi động app với DB local và Keycloak thật, xác minh migration history trước upgrade, giữ dữ liệu cũ. Đăng nhập browser thật và 32 kiểm tra HTTP đạt. Xem [kịch bản test thủ công và dữ liệu mẫu](F02-F04-MANUAL-TEST-GUIDE.md). Kết quả này bổ sung cho các test cô lập ở trên, không chứng nhận provider ký hoặc Billing thật.
