@@ -1,0 +1,133 @@
+using Microsoft.EntityFrameworkCore;
+
+using PortFlow.Contract.Api.Events;
+using PortFlow.Contract.Domain;
+using PortFlow.Contract.Infrastructure;
+using PortFlow.Customer.Api;
+using PortFlow.Shared.Attachment;
+using PortFlow.Shared.Events;
+using PortFlow.Shared.Time;
+using PortFlow.Workflow.Api;
+
+namespace PortFlow.Contract.Application;
+
+public sealed class ContractApprovalHandler(ContractDbContext db, ContractAccess access, ICustomerQuery customers, IAttachmentService attachments, DomainEventPublisher events, EventMetadataFactory metadata, IBusinessClock clock, ContractDocumentService documents, ContractTimeline timeline) : IApprovableDocumentHandler
+{
+    public string DocumentType => "CONTRACT";
+
+    public async Task OnStepStartedAsync(Guid id, int order, CancellationToken ct)
+    {
+        var c = await access.ContractForUpdateAsync(null, id, ct);
+        c.MarkUnderReview(clock.Now());
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task OnApprovedAsync(Guid id, ApprovalOutcome outcome, CancellationToken ct)
+    {
+        var c = await access.ContractForUpdateAsync(null, id, ct);
+        var now = clock.Now();
+        if (c.RequiresESign != outcome.RequiresESign)
+            throw new PortFlow.Shared.Domain.DomainException(ContractErrorCode.CTR_INVALID_STATE, "Workflow signing outcome differs from the submitted revision requirement");
+        var version = await db.Versions.AsNoTracking().SingleOrDefaultAsync(v => v.ContractId == id && v.Revision == c.Revision, ct)
+            ?? throw ContractTimeline.Missing("Submitted revision snapshot is missing");
+        using (var submitted = System.Text.Json.JsonDocument.Parse(version.SnapshotJson))
+        {
+            if (!submitted.RootElement.TryGetProperty("submitConfig", out var config)) throw ContractTimeline.Missing("Submitted configuration snapshot is missing; resubmit is required");
+            ContractSubmissionPolicy.Validate(ContractSubmissionPolicy.Read(config.GetRawText()), (await attachments.ListAsync(DocumentType, id, ct)).Count, ContractSubmissionPolicy.Fields(c));
+        }
+        c.MarkApproved(outcome.RequiresESign, now);
+        await documents.FreezeContractAsync(c, now, ct);
+        db.Terms.Add(ContractTerms.SnapshotOf(c, c.EffectiveFrom, null, now));
+        await attachments.LockAllAsync(DocumentType, id, ct);
+        await events.PublishAsync(new ContractApproved(metadata.Create(), id, c.Number, outcome.RequiresESign), ct);
+        if (c.CanActivate(clock.Today()))
+        {
+            c.Activate(clock.Today(), now);
+            await timeline.ActivateAsync(c, now, ct);
+            await events.PublishAsync(new ContractActivated(metadata.Create(), id, c.Number, c.CustomerId, c.EffectiveFrom, "ON_APPROVAL"), ct);
+        }
+
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task OnRejectedAsync(Guid id, string? comment, CancellationToken ct)
+    {
+        var c = await access.ContractForUpdateAsync(null, id, ct);
+        c.MarkRejected(clock.Now());
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task OnRevisionRequestedAsync(Guid id, string? comment, CancellationToken ct)
+    {
+        var c = await access.ContractForUpdateAsync(null, id, ct);
+        c.MarkRevisionRequested(clock.Now());
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<DocumentSummary> SummarizeAsync(Guid id, CancellationToken ct)
+    {
+        var c = await access.ContractAsync(null, id, ct);
+        return new(c.Number, c.Title, (await customers.GetSummaryAsync(c.CustomerId, ct))?.Name, c.Value, c.Currency);
+    }
+}
+
+public sealed class AddendumApprovalHandler(AddendumRules rules, ContractDbContext db, ContractAccess access, AddendumApplier applier, ICustomerQuery customers, IAttachmentService attachments, DomainEventPublisher events, EventMetadataFactory metadata, IBusinessClock clock, ContractDocumentService documents) : IApprovableDocumentHandler
+{
+    public string DocumentType => "ADDENDUM";
+
+    public async Task OnStepStartedAsync(Guid id, int order, CancellationToken ct)
+    {
+        var a = await access.AddendumForUpdateAsync(null, id, ct);
+        var parent = await access.ContractForUpdateAsync(null, a.ContractId, ct);
+        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Parent contract was cancelled");
+        a.MarkUnderReview(clock.Now());
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task OnApprovedAsync(Guid id, ApprovalOutcome outcome, CancellationToken ct)
+    {
+        var a = await access.AddendumForUpdateAsync(null, id, ct);
+        var parent = await access.ContractForUpdateAsync(null, a.ContractId, ct);
+        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Parent contract was cancelled");
+        var now = clock.Now();
+        await rules.ValidateAsync(parent, a.Id, a.Changes, a.EffectiveFrom, clock.Today(), true, ct);
+        var submitted = ContractSubmissionPolicy.Read(a.SubmitConfigSnapshot);
+        if (submitted.RequiresESign || outcome.RequiresESign) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_INVALID_STATE, "Addendum signing is unsupported");
+        ContractSubmissionPolicy.Validate(submitted, (await attachments.ListAsync(DocumentType, id, ct)).Count, ContractSubmissionPolicy.Fields(a));
+        a.MarkApproved(now);
+        // Preserve the parent values used for the original before an immediately due addendum mutates them.
+        var c = await access.ContractAsync(null, a.ContractId, ct);
+        await documents.FreezeAddendumAsync(a, c, now, ct);
+        await attachments.LockAllAsync(DocumentType, id, ct);
+        await events.PublishAsync(new AddendumApproved(metadata.Create(), id, a.ContractId, a.Number, a.Type.ToString()), ct);
+        // V1 does not support addendum signing; the rule above rejects such configuration.
+        if (a.IsDue(clock.Today()))
+            await applier.ApplyAsync(a, await access.ContractForUpdateAsync(null, a.ContractId, ct), clock.Today(), now, ct);
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task OnRejectedAsync(Guid id, string? comment, CancellationToken ct)
+    {
+        var a = await access.AddendumForUpdateAsync(null, id, ct);
+        var parent = await access.ContractForUpdateAsync(null, a.ContractId, ct);
+        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Parent contract was cancelled");
+        a.MarkRejected(clock.Now());
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task OnRevisionRequestedAsync(Guid id, string? comment, CancellationToken ct)
+    {
+        var a = await access.AddendumForUpdateAsync(null, id, ct);
+        var parent = await access.ContractForUpdateAsync(null, a.ContractId, ct);
+        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Parent contract was cancelled");
+        a.MarkRevisionRequested(clock.Now());
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<DocumentSummary> SummarizeAsync(Guid id, CancellationToken ct)
+    {
+        var a = await access.AddendumAsync(null, id, ct);
+        var c = await access.ContractAsync(null, a.ContractId, ct);
+        return new(a.Number, $"Addendum {a.Type} – {c.Title}", (await customers.GetSummaryAsync(c.CustomerId, ct))?.Name, c.Value, c.Currency);
+    }
+}

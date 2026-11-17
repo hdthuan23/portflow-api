@@ -10,6 +10,11 @@ public static class LegacyEnvironmentVariables
 {
     private static readonly Dictionary<string, string> Mapping = new()
     {
+        ["COMPANY_NAME"] = "Portflow:Company:Name",
+        ["COMPANY_TAX_CODE"] = "Portflow:Company:TaxCode",
+        ["COMPANY_ADDRESS"] = "Portflow:Company:Address",
+        ["COMPANY_REPRESENTATIVE"] = "Portflow:Company:Representative",
+        ["COMPANY_POSITION"] = "Portflow:Company:Position",
         ["SERVER_PORT"] = "Portflow:Server:Port",
         ["MANAGEMENT_PORT"] = "Portflow:Server:ManagementPort",
         ["DB_URL"] = "Portflow:Datasource:Url",

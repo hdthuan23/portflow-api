@@ -1,0 +1,63 @@
+using System.Text.Json;
+
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+
+using NodaTime;
+
+using PortFlow.Contract.Application;
+using PortFlow.Contract.Domain;
+using PortFlow.Identity.Api;
+using PortFlow.Shared.Idempotency;
+using PortFlow.Shared.Attachment;
+using PortFlow.Shared.Security;
+
+namespace PortFlow.Contract.Web;
+
+[ApiController, Route("api/v1")]
+public sealed class AddendumController(AddendumCommandService addenda, IUserDirectory users, ICurrentUserProvider current, IAttachmentService attachments) : ControllerBase
+{
+    private CancellationToken Ct => HttpContext.RequestAborted;
+
+    [HttpGet("contracts/{contractId:guid}/addenda"), RequirePermission(Permission.CONTRACT_READ)]
+    public async Task<IReadOnlyList<AddendumResponse>> List(Guid contractId)
+    {
+        var responses = new List<AddendumResponse>();
+        foreach (var a in await addenda.ListForContractAsync(current.Current(), contractId, Ct)) responses.Add(await ResponseAsync(a));
+        return responses;
+    }
+    [HttpPost("contracts/{contractId:guid}/addenda"), Idempotent, RequirePermission(Permission.ADDENDUM_CREATE)]
+    public async Task<ActionResult<AddendumResponse>> Create(Guid contractId, AddendumRequest request)
+    {
+        var a = await addenda.CreateAsync(current.Current(), contractId, request.Type, request.EffectiveFrom, request.Changes, Ct);
+        Response.Headers.ETag = ContractController.Etag(a.Version);
+        return StatusCode(201, await ResponseAsync(a));
+    }
+
+    [HttpGet("addenda/{id:guid}"), RequirePermission(Permission.CONTRACT_READ)]
+    public async Task<ActionResult<AddendumResponse>> Get(Guid id)
+    {
+        var a = await addenda.GetAsync(current.Current(), id, Ct);
+        Response.Headers.ETag = ContractController.Etag(a.Version);
+        return Ok(await ResponseAsync(a));
+    }
+
+    [HttpPut("addenda/{id:guid}"), RequirePermission(Permission.ADDENDUM_CREATE)]
+    public async Task<AddendumResponse> Update(Guid id, AddendumRequest request, [FromHeader(Name = "If-Match")] string? ifMatch) => await ResponseAsync(await addenda.UpdateAsync(current.Current(), id, ContractController.ParseVersion(ifMatch), request.EffectiveFrom, request.Changes, Ct));
+    [HttpPost("addenda/{id:guid}/submit"), Idempotent, RequirePermission(Permission.ADDENDUM_SUBMIT)]
+    public async Task<ActionResult<ContractController.SubmitResponse>> Submit(Guid id)
+    {
+        var s = await addenda.SubmitAsync(current.Current(), id, Ct);
+        return StatusCode(202, await ContractController.SubmitResponse.OfAsync(s.Addendum.Id, s.Addendum.Status.ToString(), s.Addendum.Revision, s.Workflow, users, Ct));
+    }
+
+    [HttpPost("addenda/{id:guid}/cancel"), Idempotent, RequirePermission(Permission.ADDENDUM_CREATE)]
+    public async Task<ActionResult<AddendumResponse>> Cancel(Guid id, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ContractController.ReasonRequest? request) => Ok(await ResponseAsync(await addenda.CancelAsync(current.Current(), id, request?.Reason, Ct)));
+    private async Task<AddendumResponse> ResponseAsync(Addendum a) => AddendumResponse.Of(a, current.Current(),
+        await addenda.ActionsAsync(a, current.Current(), Ct), await attachments.ListAsync("ADDENDUM", a.Id, Ct));
+    public sealed record AddendumRequest(AddendumType? Type, LocalDate? EffectiveFrom, Dictionary<string, JsonElement>? Changes);
+    public sealed record AddendumResponse(Guid Id, Guid ContractId, string Number, AddendumType Type, LocalDate EffectiveFrom, AddendumChanges Changes, string Status, int Revision, Guid? SubmitterId, Instant? AppliedAt, string? CancelReason, long? Version, Instant CreatedAt, Instant UpdatedAt, IReadOnlyList<string> AllowedActions, IReadOnlyList<AttachmentRef> Attachments)
+    {
+        public static AddendumResponse Of(Addendum a, ICurrentUser user, IReadOnlyList<string>? actions = null, IReadOnlyList<AttachmentRef>? files = null) => new(a.Id, a.ContractId, a.Number, a.Type, a.EffectiveFrom, a.Changes, a.Status.ToString(), a.Revision, a.SubmitterId, a.AppliedAt, a.CancelReason, a.Version, a.CreatedAt, a.UpdatedAt, actions ?? AddendumCommandService.AllowedActions(a, user), files ?? []);
+    }
+}

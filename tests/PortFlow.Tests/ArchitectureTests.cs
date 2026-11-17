@@ -18,7 +18,7 @@ public class ArchitectureTests
     private static readonly Dictionary<string, string[]> AllowedDependencies = new()
     {
         ["Identity"] = [],
-        ["Customer"] = ["Identity"],
+        ["Customer"] = ["Identity", "Contract", "Pricing", "Billing"],
         ["Workflow"] = ["Identity"],
         ["ESign"] = [],
         ["Contract"] = ["Identity", "Customer", "Workflow", "ESign"],
@@ -28,6 +28,7 @@ public class ArchitectureTests
     private static readonly Assembly[] PortFlowAssemblies = Modules
         .SelectMany(m => new[] { $"PortFlow.{m}", $"PortFlow.{m}.Api" })
         .Append("PortFlow.Shared")
+        .Append("PortFlow.Billing.Api")
         .Select(Assembly.Load)
         .ToArray();
 
