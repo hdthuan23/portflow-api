@@ -1,0 +1,79 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+
+using NodaTime;
+
+using PortFlow.Identity.Api;
+using PortFlow.Pricing.Application;
+using PortFlow.Shared.Domain;
+using PortFlow.Shared.Idempotency;
+using PortFlow.Shared.Security;
+
+namespace PortFlow.Pricing.Web;
+
+[ApiController]
+[Route("api/v1/price-lists")]
+[Authorize]
+public sealed class PriceListController(PriceListService service) : ControllerBase
+{
+    [HttpGet]
+    [RequirePermission(Permission.PRICE_LIST_READ)]
+    public async Task<IActionResult> List(
+        [FromQuery] string? scope,
+        [FromQuery] Guid? scopeId,
+        [FromQuery] string? serviceType,
+        [FromQuery] string? status,
+        [FromQuery] LocalDate? validAt,
+        [FromQuery] bool latestOnly = false,
+        [FromQuery] int page = 0,
+        [FromQuery] int size = 20,
+        CancellationToken ct = default) =>
+        Ok(await service.ListAsync(scope, scopeId, serviceType, status, validAt, latestOnly, page, size, ct));
+
+    [HttpGet("{id:guid}")]
+    [RequirePermission(Permission.PRICE_LIST_READ)]
+    public async Task<IActionResult> Get(Guid id, CancellationToken ct) =>
+        Ok(await service.GetAsync(id, ct));
+
+    [HttpPost]
+    [RequirePermission(Permission.PRICE_LIST_CREATE)]
+    [Idempotent]
+    public async Task<IActionResult> Create([FromBody] CreatePriceListInput input, CancellationToken ct) =>
+        StatusCode(201, await service.CreateAsync(input, ct));
+
+    [HttpPut("{id:guid}")]
+    [RequirePermission(Permission.PRICE_LIST_CREATE)]
+    public async Task<IActionResult> UpdateHeader(
+        Guid id,
+        [FromBody] UpdatePriceListHeaderInput input,
+        CancellationToken ct) =>
+        Ok(await service.UpdateHeaderAsync(id, ParseIfMatchVersion(), input, ct));
+
+    [HttpPut("{id:guid}/lines")]
+    [RequirePermission(Permission.PRICE_LIST_CREATE)]
+    public async Task<IActionResult> ReplaceLines(
+        Guid id,
+        [FromBody] IReadOnlyList<LineInput> lines,
+        CancellationToken ct) =>
+        Ok(await service.ReplaceLinesAsync(id, ParseIfMatchVersion(), lines, ct));
+
+    [HttpGet("overlap-check")]
+    [RequirePermission(Permission.PRICE_LIST_READ)]
+    public async Task<IActionResult> OverlapCheck(
+        [FromQuery] string scope,
+        [FromQuery] Guid? scopeId,
+        [FromQuery] string serviceType,
+        [FromQuery] LocalDate validFrom,
+        [FromQuery] LocalDate? validTo,
+        [FromQuery] Guid? excludeId,
+        CancellationToken ct) =>
+        Ok(await service.OverlapCheckAsync(scope, scopeId, serviceType, validFrom, validTo, excludeId, ct));
+
+    private long ParseIfMatchVersion()
+    {
+        var raw = Request.Headers.IfMatch.FirstOrDefault()?.Trim().Trim('"');
+        if (string.IsNullOrEmpty(raw) || !long.TryParse(raw, out var version) || version < 0)
+            throw new DomainException(SysErrorCode.SYS_VALIDATION, "Header If-Match (số version) là bắt buộc và phải hợp lệ.");
+        return version;
+    }
+}

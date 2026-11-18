@@ -17,6 +17,13 @@ public sealed class PricingStore(DbSession session)
         return rows.ToList();
     }
 
+    public async Task<T?> QuerySingleOrDefaultAsync<T>(string sql, object? args = null, CancellationToken ct = default)
+    {
+        var conn = await session.OpenAsync(ct);
+        return await conn.QuerySingleOrDefaultAsync<T>(
+            new CommandDefinition(sql, args, session.Transaction, cancellationToken: ct));
+    }
+
     public async Task<int> ExecuteAsync(string sql, object? args = null, CancellationToken ct = default)
     {
         var conn = await session.OpenAsync(ct);

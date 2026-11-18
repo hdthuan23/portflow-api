@@ -16,6 +16,7 @@ public static class PricingModule
         builder.Services.AddSingleton<IConstraintErrorMapping, PricingConstraintErrorMapping>();
         builder.Services.AddScoped<PricingStore>();
         builder.Services.AddScoped<CatalogService>();
+        builder.Services.AddScoped<PriceListService>();
         builder.Services.AddScoped<IServiceCatalogQuery>(sp => sp.GetRequiredService<CatalogService>());
         builder.Services.AddControllers().AddApplicationPart(typeof(CatalogController).Assembly);
         return builder;
