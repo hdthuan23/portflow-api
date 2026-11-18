@@ -96,19 +96,22 @@ public sealed class BillingStore(DbSession session)
                     @AutoAmount,@ManualDelta,@ManualReason,@Amount,@TaxRateSnapshot,@TaxAmount,@Mandatory,@AdjustsLineId)
             """, line, ct));
 
-    public async Task<DemoPeriodSource?> DemoPeriodAsync(Guid id, CancellationToken ct) =>
-        await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<DemoPeriodSource>(Command("""
+    public async Task<VolumePeriodSource?> VolumePeriodAsync(Guid id, CancellationToken ct) =>
+        await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<VolumePeriodSource>(Command("""
             SELECT contract_id AS "ContractId", period_from AS "PeriodFrom",
                    period_to AS "PeriodTo", status AS "Status", lock_seq AS "LockSeq"
-            FROM billing.demo_period WHERE id=@id
+            FROM volume.volume_period WHERE id=@id
             """, new { id }, ct));
 
-    public async Task<IReadOnlyList<DemoVolumeSource>> DemoVolumesAsync(Guid periodId, CancellationToken ct) =>
-        (await (await session.OpenAsync(ct)).QueryAsync<DemoVolumeSource>(Command("""
-            SELECT service_code AS "ServiceCode", segment_from AS "SegmentFrom",
-                   segment_to AS "SegmentTo", quantity AS "Quantity"
-            FROM billing.demo_volume WHERE period_id=@periodId
-            ORDER BY service_code, segment_from, segment_to
+    public async Task<IReadOnlyList<VolumeSource>> VolumesAsync(Guid periodId, CancellationToken ct) =>
+        (await (await session.OpenAsync(ct)).QueryAsync<VolumeSource>(Command("""
+            SELECT r.service_code AS "ServiceCode", p.period_from AS "SegmentFrom",
+                   p.period_to AS "SegmentTo", sum(r.quantity) AS "Quantity"
+            FROM volume.volume_record r
+            JOIN volume.volume_period p ON p.id=r.period_id
+            WHERE r.period_id=@periodId AND p.status='LOCKED' AND r.status='CONFIRMED'
+            GROUP BY r.service_code,p.period_from,p.period_to
+            ORDER BY r.service_code
             """, new { periodId }, ct))).AsList();
 
     public async Task<ContractSource?> ContractAsync(Guid id, CancellationToken ct) =>
@@ -168,7 +171,7 @@ public sealed class PriceSource
     public bool Mandatory { get; set; }
 }
 
-public sealed class DemoPeriodSource
+public sealed class VolumePeriodSource
 {
     public Guid ContractId { get; set; }
     public DateOnly PeriodFrom { get; set; }
@@ -177,7 +180,7 @@ public sealed class DemoPeriodSource
     public int LockSeq { get; set; }
 }
 
-public sealed class DemoVolumeSource
+public sealed class VolumeSource
 {
     public string ServiceCode { get; set; } = "";
     public DateOnly SegmentFrom { get; set; }

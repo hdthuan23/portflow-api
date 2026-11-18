@@ -24,13 +24,13 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx)
                 request.Lines is null || request.Lines.Count == 0)
                 throw new DomainException(BillingError.InvalidInput);
 
-            var period = await store.DemoPeriodAsync(request.PeriodId, token);
+            var period = await store.VolumePeriodAsync(request.PeriodId, token);
             if (period is null || period.ContractId != request.ContractId || period.Status != "LOCKED" ||
                 period.PeriodFrom != request.PeriodFrom || period.PeriodTo != request.PeriodTo ||
                 period.LockSeq != request.VolumeLockSeq)
                 throw new DomainException(BillingError.InvalidInput, "Kỳ sản lượng chưa khóa hoặc không thuộc hợp đồng");
 
-            var volumes = await store.DemoVolumesAsync(request.PeriodId, token);
+            var volumes = await store.VolumesAsync(request.PeriodId, token);
             if (volumes.Count == 0 || request.Lines.Count != volumes.Count ||
                 !request.Lines.OrderBy(line => line.ServiceCode).ThenBy(line => line.From).ThenBy(line => line.To)
                     .Zip(volumes, (line, volume) =>

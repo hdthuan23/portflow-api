@@ -66,8 +66,8 @@ public sealed class BillingCreateOptionsController(DbSession session) : Controll
             SELECT p.id AS "Id", p.contract_id AS "ContractId",
                    p.period_from::text AS "PeriodFrom", p.period_to::text AS "PeriodTo",
                    p.lock_seq AS "LockSeq", p.status AS "Status"
-            FROM billing.demo_period p
-            WHERE @contractId IS NULL OR p.contract_id=@contractId
+            FROM volume.volume_period p
+            WHERE p.status='LOCKED' AND (@contractId IS NULL OR p.contract_id=@contractId)
             ORDER BY p.period_from DESC
             """, new { contractId }, cancellationToken: ct))).AsList();
         var services = (await connection.QueryAsync<BillingServiceOption>(new CommandDefinition("""
@@ -86,7 +86,7 @@ public sealed class BillingCreateOptionsController(DbSession session) : Controll
                    OR (p.scope='CUSTOMER' AND p.scope_id=c.customer_id)
                    OR (p.scope='SERVICE_GROUP' AND p.scope_id=s.group_id))
               AND (@periodId IS NULL OR EXISTS (
-                  SELECT 1 FROM billing.demo_period dp WHERE dp.id=@periodId
+                  SELECT 1 FROM volume.volume_period dp WHERE dp.id=@periodId AND dp.status='LOCKED'
                     AND p.valid_from<=dp.period_from
                     AND (p.valid_to IS NULL OR p.valid_to>=dp.period_to)
                     AND (cs.valid_from IS NULL OR cs.valid_from<=dp.period_from)))
@@ -96,9 +96,13 @@ public sealed class BillingCreateOptionsController(DbSession session) : Controll
                 p.valid_from DESC, p.list_version DESC
             """, new { contractId, periodId }, cancellationToken: ct))).AsList();
         var volumes = (await connection.QueryAsync<BillingVolumeOption>(new CommandDefinition("""
-            SELECT service_code AS "ServiceCode", segment_from::text AS "SegmentFrom",
-                   segment_to::text AS "SegmentTo", quantity AS "Quantity"
-            FROM billing.demo_volume WHERE period_id=@periodId ORDER BY service_code,segment_from
+            SELECT r.service_code AS "ServiceCode", p.period_from::text AS "SegmentFrom",
+                   p.period_to::text AS "SegmentTo", sum(r.quantity) AS "Quantity"
+            FROM volume.volume_record r
+            JOIN volume.volume_period p ON p.id=r.period_id
+            WHERE r.period_id=@periodId AND p.status='LOCKED' AND r.status='CONFIRMED'
+            GROUP BY r.service_code,p.period_from,p.period_to
+            ORDER BY r.service_code
             """, new { periodId }, cancellationToken: ct))).AsList();
         return new BillingCreateOptions(contracts, periods, services, volumes);
     }
