@@ -68,6 +68,15 @@ public sealed class PricingApproval(
             await ApproveInternalAsync(p, token);
         }, ct);
 
+    internal Task ApproveFromAddendumAsync(Guid id, CancellationToken ct) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var p = await LockAndLoadAsync(id, token);
+            if (p.Status != "DRAFT" || p.SourceAddendumId is null)
+                throw new DomainException(PricingErrorCode.InvalidTransition, "Chỉ bản nháp sinh từ phụ lục đã duyệt được áp dụng trực tiếp.");
+            await ApproveInternalAsync(p, token);
+        }, ct);
+
     public Task OnRejectedAsync(Guid documentId, string? comment, CancellationToken ct) =>
         ReturnToSubmitterAsync(documentId, "REJECTED", comment, ct);
 

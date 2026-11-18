@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 
+using PortFlow.Contract.Api;
 using PortFlow.Identity.Api;
 using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Application;
@@ -40,6 +41,7 @@ public static class PricingModule
         services.AddDomainEventListener<StepAssigned, PricingStepNotifications>();
         services.AddDomainEventListener<RevisionRequested, PricingRevisionNotifications>();
         services.AddDomainEventListener<DocumentApproved, PricingApprovedNotifications>();
+        services.AddDomainEventListener<AddendumEffective, AddendumPriceChangeListener>();
         services.AddControllers().AddApplicationPart(typeof(CatalogController).Assembly);
         return builder;
     }

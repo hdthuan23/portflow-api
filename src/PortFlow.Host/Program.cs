@@ -1,3 +1,5 @@
+using PortFlow.Contract;
+using PortFlow.Customer;
 using PortFlow.Identity;
 using PortFlow.Pricing;
 using PortFlow.Shared;
@@ -15,6 +17,8 @@ builder.Configuration.AddLegacyEnvironmentVariables();
 builder.AddPortFlowShared();
 builder.AddPortFlowIdentity();
 builder.AddPortFlowWorkflow();
+builder.AddPortFlowCustomer();
+builder.AddPortFlowContract();
 builder.AddPortFlowPricing();
 
 var app = builder.Build();

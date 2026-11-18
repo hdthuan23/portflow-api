@@ -2,6 +2,7 @@ using System.Text.Json;
 
 using NodaTime;
 
+using PortFlow.Contract.Api;
 using PortFlow.Identity.Api;
 using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Domain;
@@ -18,6 +19,7 @@ namespace PortFlow.Pricing.Application;
 public sealed class PriceListService(
     PricingStore db,
     IServiceCatalogQuery catalog,
+    IContractQuery contracts,
     IWorkflowService workflow,
     ITransactionRunner tx,
     ICurrentUserProvider users,
@@ -448,6 +450,70 @@ public sealed class PriceListService(
             var created = await LoadHeaderAsync(nextId, locked: false, token);
             return await BuildDetailAsync(created, token);
         }, ct);
+
+    public async Task<ContractTarget> CheckContractAccessAsync(Guid contractId, CancellationToken ct = default)
+    {
+        var result = await contracts.FindAsync(contractId, ct)
+            ?? throw new DomainException(PricingErrorCode.NotFound, "Không tìm thấy hợp đồng.");
+        var restrictedDept = GetRestrictedDepartment(users.Current());
+        if (restrictedDept is not null && result.OwnerDepartmentId != restrictedDept)
+            throw new DomainException(SysErrorCode.SYS_FORBIDDEN, "Bạn không có quyền truy cập hợp đồng của phòng ban khác.");
+        return result;
+    }
+
+    internal async Task<Guid> InsertFromAddendumAsync(
+        Guid contractId,
+        string serviceType,
+        string name,
+        string currency,
+        LocalDate validFrom,
+        LocalDate? validTo,
+        string note,
+        int listVersion,
+        Guid? previousVersionId,
+        Guid addendumId,
+        Guid ownerDepartmentId,
+        IReadOnlyList<LineInput> lines,
+        CancellationToken ct)
+    {
+        var id = Guid.CreateVersion7();
+        var seq = (await db.QueryAsync<long>("SELECT nextval('pricing.price_list_code_seq')", ct: ct)).Single();
+        var year = clock.GetCurrentInstant().InUtc().Year;
+        var code = $"BG-{year}-{seq:D6}";
+        var actor = users.Current().Id;
+
+        await db.ExecuteAsync(@"
+            INSERT INTO pricing.price_list(
+                id, code, scope, scope_id, service_type, name, list_version, revision_number,
+                currency, status, valid_from, valid_to, previous_version_id, source_addendum_id,
+                owner_department_id, note, created_by)
+            VALUES(
+                @id, @code, 'CONTRACT', @contractId, @serviceType, @name, @listVersion, 0,
+                @currency, 'DRAFT', @validFrom, @validTo, @previousVersionId, @addendumId,
+                @ownerDepartmentId, @note, @actor)",
+            new
+            {
+                id,
+                code,
+                contractId,
+                serviceType,
+                name,
+                listVersion,
+                currency,
+                validFrom,
+                validTo,
+                previousVersionId,
+                addendumId,
+                ownerDepartmentId,
+                note,
+                actor,
+            },
+            ct);
+
+        await InsertLinesAsync(id, lines, ct);
+        await db.RecordAuditAsync(id, actor, "CREATED_FROM_ADDENDUM", ct, comment: $"sourceAddendumId={addendumId}");
+        return id;
+    }
 
     public async Task<IReadOnlyList<VersionItemDto>> VersionsAsync(Guid id, CancellationToken ct = default)
     {

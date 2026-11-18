@@ -1,5 +1,6 @@
 using NodaTime;
 
+using PortFlow.Contract.Api;
 using PortFlow.Identity.Api;
 using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Infrastructure;
@@ -74,6 +75,28 @@ public sealed class PricingNotifications(
 
         foreach (var userId in recipients.Distinct())
             await AddAsync(eventId, userId, kind, title, $"{p.Code}: {comment ?? p.Name}", $"/pricing/{p.Id}", ct);
+    }
+
+    public async Task AddendumIssueAsync(AddendumEffective e, string code, string detail, CancellationToken ct)
+    {
+        var source = await db.QueryAsync<Guid>(
+            "SELECT created_by FROM contract.addendum WHERE id = @AddendumId",
+            new { e.AddendumId },
+            ct);
+        var admins = (await users.FindActiveByRoleAsync("ADMIN", ct)).Select(u => u.Id).ToHashSet();
+        var recipients = admins.Concat(source).Distinct();
+
+        foreach (var id in recipients)
+        {
+            await AddAsync(
+                e.Metadata.EventId,
+                id,
+                "AddendumPriceIssue",
+                "Phụ lục đổi giá cần xử lý",
+                $"Phụ lục {e.AddendumId}: {code}: {detail}",
+                admins.Contains(id) ? "/admin/outbox" : $"/pricing/addenda?contractId={e.ContractId}",
+                ct);
+        }
     }
 
     public async Task<object> ListAsync(CancellationToken ct = default)
