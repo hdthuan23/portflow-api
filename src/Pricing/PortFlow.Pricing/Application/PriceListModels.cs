@@ -90,6 +90,21 @@ public sealed record PriceAuditDto(
     JsonElement Snapshot,
     JsonElement? BeforeSnapshot);
 
+public sealed record CompareSideDto(Guid Id, string Code, int ListVersion);
+
+public sealed record CompareLineDto(
+    string ServiceCode,
+    string Change,
+    decimal? Left,
+    decimal? Right,
+    decimal? DeltaPct);
+
+public sealed record PriceComparisonDto(
+    CompareSideDto Left,
+    CompareSideDto Right,
+    IReadOnlyList<CompareLineDto> Lines,
+    IReadOnlyDictionary<string, string?[]> HeaderChanges);
+
 public sealed record LineInput(
     string? ServiceCode,
     decimal UnitPrice,

@@ -272,4 +272,49 @@ public sealed class PricingResolverTests
         Assert.Throws<PortFlow.Shared.Domain.DomainException>(() =>
             PortFlow.Pricing.Domain.PriceListTransitions.Ensure("APPROVED", "SUPERSEDED"));
     }
+
+    [Fact]
+    public void BuildComparison_DetectsAddedRemovedChangedUnchangedAndHeaderDiffs()
+    {
+        var now = SystemClock.Instance.GetCurrentInstant();
+        var left = new PortFlow.Pricing.Application.PriceListDetail(
+            Guid.NewGuid(), "BG-2026-000001", "CUSTOMER", CustomerId, "STORAGE", "Giá cũ",
+            1, 0, "VND", "SUPERSEDED", D(2026, 1, 1), D(2026, 10, 14),
+            false, null, null, null, null, null, null, 1, now, null,
+            [
+                new("STO-CONT-DAY", "Lưu bãi", 100_000m, "CONT_DAY", 0, null),
+                new("STO-REEFER", "Lưu lạnh", 200_000m, "CONT_DAY", 0, null),
+                new("STO-OLD", "Dịch vụ cũ", 50_000m, "CONT_DAY", 0, null),
+            ],
+            null, []);
+
+        var right = left with
+        {
+            Id = Guid.NewGuid(),
+            Code = "BG-2026-000002",
+            Name = "Giá mới",
+            ListVersion = 2,
+            Status = "EFFECTIVE",
+            ValidFrom = D(2026, 10, 15),
+            ValidTo = null,
+            Lines =
+            [
+                new("STO-CONT-DAY", "Lưu bãi", 85_000m, "CONT_DAY", 0, null),
+                new("STO-REEFER", "Lưu lạnh", 200_000m, "CONT_DAY", 0, null),
+                new("STO-NEW", "Dịch vụ mới", 150_000m, "CONT_DAY", 0, null),
+            ],
+        };
+
+        var cmp = PortFlow.Pricing.Application.PriceListService.BuildComparison(left, right);
+
+        Assert.Equal("CHANGED", cmp.Lines.Single(l => l.ServiceCode == "STO-CONT-DAY").Change);
+        Assert.Equal(-15.00m, cmp.Lines.Single(l => l.ServiceCode == "STO-CONT-DAY").DeltaPct);
+        Assert.Equal("UNCHANGED", cmp.Lines.Single(l => l.ServiceCode == "STO-REEFER").Change);
+        Assert.Equal("REMOVED", cmp.Lines.Single(l => l.ServiceCode == "STO-OLD").Change);
+        Assert.Equal("ADDED", cmp.Lines.Single(l => l.ServiceCode == "STO-NEW").Change);
+        Assert.Equal("Giá cũ", cmp.HeaderChanges["name"][0]);
+        Assert.Equal("Giá mới", cmp.HeaderChanges["name"][1]);
+        Assert.Equal("2026-10-14", cmp.HeaderChanges["validTo"][0]);
+        Assert.Null(cmp.HeaderChanges["validTo"][1]);
+    }
 }

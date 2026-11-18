@@ -522,6 +522,63 @@ public sealed class PriceListService(
         return await LoadChainVersionsAsync(row.Scope, row.ScopeId, row.ServiceType, ct);
     }
 
+    public async Task<PriceComparisonDto> CompareAsync(Guid id, Guid otherId, CancellationToken ct = default)
+    {
+        var a = await GetAsync(id, ct);
+        var b = await GetAsync(otherId, ct);
+
+        if (a.Scope != b.Scope || a.ScopeId != b.ScopeId || a.ServiceType != b.ServiceType)
+            throw new DomainException(PricingErrorCode.ScopeInvalid, "Chỉ được so sánh các phiên bản trong cùng một chuỗi bảng giá.");
+
+        return BuildComparison(a, b);
+    }
+
+    public static PriceComparisonDto BuildComparison(PriceListDetail a, PriceListDetail b)
+    {
+        var left = a.Lines.ToDictionary(l => l.ServiceCode, StringComparer.Ordinal);
+        var right = b.Lines.ToDictionary(l => l.ServiceCode, StringComparer.Ordinal);
+
+        var lines = left.Keys.Union(right.Keys, StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .Select(code =>
+            {
+                var l = left.GetValueOrDefault(code);
+                var r = right.GetValueOrDefault(code);
+                var change = l is null
+                    ? "ADDED"
+                    : r is null
+                        ? "REMOVED"
+                        : (l.UnitPrice != r.UnitPrice || l.MinQty != r.MinQty || l.Uom != r.Uom || l.Note != r.Note)
+                            ? "CHANGED"
+                            : "UNCHANGED";
+
+                decimal? deltaPct = l is { UnitPrice: > 0 } && r is not null
+                    ? decimal.Round((r.UnitPrice - l.UnitPrice) * 100m / l.UnitPrice, 2)
+                    : null;
+
+                return new CompareLineDto(code, change, l?.UnitPrice, r?.UnitPrice, deltaPct);
+            })
+            .ToList();
+
+        var headerChanges = new Dictionary<string, string?[]>();
+        void AddHeaderDiff(string key, string? l, string? r)
+        {
+            if (l != r)
+                headerChanges[key] = [l, r];
+        }
+
+        AddHeaderDiff("name", a.Name, b.Name);
+        AddHeaderDiff("validFrom", a.ValidFrom.ToString("yyyy-MM-dd", null), b.ValidFrom.ToString("yyyy-MM-dd", null));
+        AddHeaderDiff("validTo", a.ValidTo?.ToString("yyyy-MM-dd", null), b.ValidTo?.ToString("yyyy-MM-dd", null));
+        AddHeaderDiff("note", a.Note, b.Note);
+
+        return new PriceComparisonDto(
+            new CompareSideDto(a.Id, a.Code, a.ListVersion),
+            new CompareSideDto(b.Id, b.Code, b.ListVersion),
+            lines,
+            headerChanges);
+    }
+
     public async Task<IReadOnlyList<PriceReference>> HistoryAsync(
         string scope,
         Guid? scopeId,

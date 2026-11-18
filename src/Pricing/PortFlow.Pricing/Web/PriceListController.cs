@@ -96,6 +96,14 @@ public sealed class PriceListController(
     public async Task<IActionResult> Versions(Guid id, CancellationToken ct) =>
         Ok(await service.VersionsAsync(id, ct));
 
+    [HttpGet("{id:guid}/compare")]
+    [RequirePermission(Permission.PRICE_LIST_READ)]
+    public async Task<IActionResult> Compare(
+        Guid id,
+        [FromQuery(Name = "with")] Guid otherId,
+        CancellationToken ct) =>
+        Ok(await service.CompareAsync(id, otherId, ct));
+
     [HttpGet("{id:guid}/history")]
     [RequirePermission(Permission.PRICE_LIST_READ)]
     public async Task<IActionResult> History(Guid id, CancellationToken ct) =>
