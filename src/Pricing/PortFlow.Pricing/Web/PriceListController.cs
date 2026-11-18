@@ -82,6 +82,20 @@ public sealed class PriceListController(
         CancellationToken ct = default) =>
         Ok(await service.CancelAsync(id, input?.Reason, ct));
 
+    [HttpPost("{id:guid}/new-version")]
+    [RequirePermission(Permission.PRICE_LIST_CREATE)]
+    [Idempotent]
+    public async Task<IActionResult> NewVersion(
+        Guid id,
+        [FromBody] NewVersionInput input,
+        CancellationToken ct) =>
+        StatusCode(201, await service.NewVersionAsync(id, input, ct));
+
+    [HttpGet("{id:guid}/versions")]
+    [RequirePermission(Permission.PRICE_LIST_READ)]
+    public async Task<IActionResult> Versions(Guid id, CancellationToken ct) =>
+        Ok(await service.VersionsAsync(id, ct));
+
     [HttpGet("{id:guid}/history")]
     [RequirePermission(Permission.PRICE_LIST_READ)]
     public async Task<IActionResult> History(Guid id, CancellationToken ct) =>

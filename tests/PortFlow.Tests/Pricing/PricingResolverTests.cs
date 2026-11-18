@@ -232,4 +232,30 @@ public sealed class PricingResolverTests
         PriceListTransitions.Ensure("DRAFT", "APPROVED", approvedAddendum: true);
         PriceListTransitions.Ensure("DRAFT", "EFFECTIVE", approvedAddendum: true);
     }
+
+    [Fact]
+    public void ValidateNewVersionDates_EnforcesStartEndAndBilledThroughBoundaries()
+    {
+        var from = D(2026, 3, 1);
+        var to = D(2026, 12, 31);
+        var billed = D(2026, 10, 31);
+
+        // Must be strictly after previous ValidFrom
+        var exSameStart = Assert.Throws<PortFlow.Shared.Domain.DomainException>(() =>
+            PortFlow.Pricing.Application.PricingApproval.ValidateNewVersionDates(from, to, null, from));
+        Assert.Equal("PRC_NEW_VERSION_DATE_INVALID", exSameStart.Code.Code);
+
+        // Must not be after previous ValidTo when bounded
+        var exAfterEnd = Assert.Throws<PortFlow.Shared.Domain.DomainException>(() =>
+            PortFlow.Pricing.Application.PricingApproval.ValidateNewVersionDates(from, to, null, D(2027, 1, 1)));
+        Assert.Equal("PRC_NEW_VERSION_DATE_INVALID", exAfterEnd.Code.Code);
+
+        // Must be strictly after BilledThrough when billed
+        var exRetroactive = Assert.Throws<PortFlow.Shared.Domain.DomainException>(() =>
+            PortFlow.Pricing.Application.PricingApproval.ValidateNewVersionDates(from, to, billed, D(2026, 10, 31)));
+        Assert.Equal("PRC_RETROACTIVE_BILLED", exRetroactive.Code.Code);
+
+        // Valid date after BilledThrough and within [ValidFrom+1 .. ValidTo] succeeds
+        PortFlow.Pricing.Application.PricingApproval.ValidateNewVersionDates(from, to, billed, D(2026, 11, 1));
+    }
 }

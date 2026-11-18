@@ -67,6 +67,20 @@ public sealed record SubmitPriceListResult(
 
 public sealed record CancelPriceListInput(string? Reason = null);
 
+public sealed record NewVersionInput(LocalDate ValidFrom, bool CopyLines = true);
+
+public sealed record VersionItemDto(
+    Guid Id,
+    string Code,
+    int ListVersion,
+    int RevisionNumber,
+    string Status,
+    LocalDate ValidFrom,
+    LocalDate? ValidTo,
+    Guid? PreviousVersionId,
+    Guid? SupersededById,
+    Guid? SourceAddendumId);
+
 public sealed record PriceAuditDto(
     Guid Id,
     Instant At,

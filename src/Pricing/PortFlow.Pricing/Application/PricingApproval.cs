@@ -130,7 +130,7 @@ public sealed class PricingApproval(
         await db.ExecuteAsync("SET CONSTRAINTS pricing.ex_pl_overlap IMMEDIATE", ct: token);
     }
 
-    internal static void ValidateNewVersionDates(LocalDate from, LocalDate? to, LocalDate? billedThrough, LocalDate nextFrom)
+    public static void ValidateNewVersionDates(LocalDate from, LocalDate? to, LocalDate? billedThrough, LocalDate nextFrom)
     {
         if (nextFrom <= from || (to is not null && nextFrom > to))
             throw new DomainException(PricingErrorCode.NewVersionDateInvalid, "Ngày bắt đầu phiên bản mới phải sau ngày bắt đầu và nằm trong kỳ của bản trước.");

@@ -383,6 +383,79 @@ public sealed class PriceListService(
     public Task<PriceListDetail> CancelAsync(Guid id, string? reason = null, CancellationToken ct = default) =>
         TransitionAsync(id, action: "cancel", reason: reason, ct);
 
+    public Task<PriceListDetail> NewVersionAsync(Guid id, NewVersionInput input, CancellationToken ct = default) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var user = users.Current();
+            var snapshot = await LoadHeaderAsync(id, locked: false, token);
+            EnsureDepartmentAndScopePermission(snapshot, user);
+
+            // Always acquire chain lock before row lock (same lock order as Submit/Approval).
+            await db.LockChainAsync(snapshot.Scope, snapshot.ScopeId, snapshot.ServiceType, token);
+
+            var baseRow = await LoadHeaderAsync(id, locked: true, token);
+            if (baseRow.Status is not ("APPROVED" or "EFFECTIVE") || baseRow.SupersededById is not null)
+                throw new DomainException(PricingErrorCode.VersionNotLatest, "Chỉ được tạo phiên bản thay thế từ phiên bản mới nhất đã duyệt.");
+
+            var chain = await LoadChainVersionsAsync(baseRow.Scope, baseRow.ScopeId, baseRow.ServiceType, token);
+            if (chain.Any(v => v.ListVersion > baseRow.ListVersion && v.Status != "CANCELLED"))
+                throw new DomainException(PricingErrorCode.VersionConflict, "Chuỗi bảng giá đã có phiên bản mới hơn đang soạn hoặc đã duyệt.");
+
+            PricingApproval.ValidateNewVersionDates(baseRow.ValidFrom, baseRow.ValidTo, baseRow.BilledThrough, input.ValidFrom);
+
+            var nextListVersion = chain.Max(v => v.ListVersion) + 1;
+            var nextId = Guid.CreateVersion7();
+            var seq = (await db.QueryAsync<long>("SELECT nextval('pricing.price_list_code_seq')", ct: token)).Single();
+            var year = clock.GetCurrentInstant().InUtc().Year;
+            var code = $"BG-{year}-{seq:D6}";
+
+            await db.ExecuteAsync(@"
+                INSERT INTO pricing.price_list(
+                    id, code, scope, scope_id, service_type, name, list_version, revision_number,
+                    currency, status, valid_from, valid_to, previous_version_id, owner_department_id, note, created_by)
+                VALUES(
+                    @nextId, @code, @Scope, @ScopeId, @ServiceType, @Name, @nextListVersion, 0,
+                    @Currency, 'DRAFT', @ValidFrom, @ValidTo, @previousId, @OwnerDepartmentId, @Note, @actor)",
+                new
+                {
+                    nextId,
+                    code,
+                    baseRow.Scope,
+                    baseRow.ScopeId,
+                    baseRow.ServiceType,
+                    baseRow.Name,
+                    nextListVersion,
+                    baseRow.Currency,
+                    input.ValidFrom,
+                    baseRow.ValidTo,
+                    previousId = baseRow.Id,
+                    baseRow.OwnerDepartmentId,
+                    baseRow.Note,
+                    actor = user.Id,
+                },
+                token);
+
+            if (input.CopyLines)
+            {
+                var baseLines = await LoadLinesAsync(baseRow.Id, token);
+                var copiedInputs = baseLines
+                    .Select(l => new LineInput(l.ServiceCode, l.UnitPrice, l.Uom, l.MinQty, l.Note))
+                    .ToList();
+                await InsertLinesAsync(nextId, copiedInputs, token);
+            }
+
+            await db.RecordAuditAsync(nextId, user.Id, "CREATED", token);
+            var created = await LoadHeaderAsync(nextId, locked: false, token);
+            return await BuildDetailAsync(created, token);
+        }, ct);
+
+    public async Task<IReadOnlyList<VersionItemDto>> VersionsAsync(Guid id, CancellationToken ct = default)
+    {
+        var row = await LoadHeaderAsync(id, locked: false, ct);
+        EnsureCanRead(row);
+        return await LoadChainVersionsAsync(row.Scope, row.ScopeId, row.ServiceType, ct);
+    }
+
     public async Task<IReadOnlyList<PriceAuditDto>> HistoryAsync(Guid id, CancellationToken ct = default)
     {
         var row = await LoadHeaderAsync(id, locked: false, ct);
@@ -556,6 +629,30 @@ public sealed class PriceListService(
         return await db.QuerySingleOrDefaultAsync<PriceListHeaderRow>(sql, new { id }, ct)
             ?? throw new DomainException(PricingErrorCode.NotFound, "Không tìm thấy bảng giá.");
     }
+
+    private Task<List<VersionItemDto>> LoadChainVersionsAsync(
+        string scope,
+        Guid? scopeId,
+        string serviceType,
+        CancellationToken ct) =>
+        db.QueryAsync<VersionItemDto>(@"
+            SELECT id,
+                   code,
+                   list_version AS ListVersion,
+                   revision_number AS RevisionNumber,
+                   status,
+                   valid_from AS ValidFrom,
+                   valid_to AS ValidTo,
+                   previous_version_id AS PreviousVersionId,
+                   superseded_by_id AS SupersededById,
+                   source_addendum_id AS SourceAddendumId
+            FROM pricing.price_list
+            WHERE scope = @scope
+              AND scope_key = COALESCE(@scopeId, '00000000-0000-0000-0000-000000000000'::uuid)
+              AND service_type = @serviceType
+            ORDER BY list_version DESC",
+            new { scope, scopeId, serviceType },
+            ct);
 
     private Task<List<PriceLineDto>> LoadLinesAsync(Guid priceListId, CancellationToken ct) =>
         db.QueryAsync<PriceLineDto>(@"
