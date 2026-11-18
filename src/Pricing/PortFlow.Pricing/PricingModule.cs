@@ -5,6 +5,7 @@ using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Application;
 using PortFlow.Pricing.Infrastructure;
 using PortFlow.Pricing.Web;
+using PortFlow.Shared.Persistence;
 
 namespace PortFlow.Pricing;
 
@@ -12,6 +13,7 @@ public static class PricingModule
 {
     public static WebApplicationBuilder AddPortFlowPricing(this WebApplicationBuilder builder)
     {
+        builder.Services.AddSingleton<IConstraintErrorMapping, PricingConstraintErrorMapping>();
         builder.Services.AddScoped<PricingStore>();
         builder.Services.AddScoped<CatalogService>();
         builder.Services.AddScoped<IServiceCatalogQuery>(sp => sp.GetRequiredService<CatalogService>());

@@ -1,13 +1,23 @@
+using System.Text.RegularExpressions;
+
 using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Domain;
 using PortFlow.Pricing.Infrastructure;
 using PortFlow.Shared.Domain;
+using PortFlow.Shared.Persistence;
+using PortFlow.Shared.Security;
 
 namespace PortFlow.Pricing.Application;
 
-public sealed class CatalogService(PricingStore db) : IServiceCatalogQuery
+public sealed class CatalogService(
+    PricingStore db,
+    ITransactionRunner tx,
+    ICurrentUserProvider users) : IServiceCatalogQuery
 {
-    private const string ServiceSelect = """
+    private static readonly HashSet<string> ValidUoms =
+        ["CONT20", "CONT40", "CONT45", "TEU", "TON", "TRIP", "DAY", "CONT_DAY", "SET"];
+
+    private const string ServiceSelect = @"
         SELECT s.id,
                s.code,
                s.name,
@@ -17,8 +27,7 @@ public sealed class CatalogService(PricingStore db) : IServiceCatalogQuery
                s.mandatory_default AS MandatoryDefault,
                s.active
         FROM pricing.service s
-        JOIN pricing.service_group g ON g.id = s.group_id
-        """;
+        JOIN pricing.service_group g ON g.id = s.group_id";
 
     public Task<List<ServiceGroup>> GroupsAsync(CancellationToken ct = default) =>
         db.QueryAsync<ServiceGroup>(
@@ -32,13 +41,12 @@ public sealed class CatalogService(PricingStore db) : IServiceCatalogQuery
         CancellationToken ct = default)
     {
         var search = string.IsNullOrWhiteSpace(q) ? null : $"%{q.Trim()}%";
-        return await db.QueryAsync<ServiceItem>($"""
+        return await db.QueryAsync<ServiceItem>($@"
             {ServiceSelect}
             WHERE (@groupCode::text IS NULL OR g.code = @groupCode)
               AND (@active::boolean IS NULL OR s.active = @active)
               AND (@search::text IS NULL OR s.code ILIKE @search OR s.name ILIKE @search)
-            ORDER BY s.code
-            """,
+            ORDER BY s.code",
             new { groupCode, active, search },
             ct);
     }
@@ -68,4 +76,130 @@ public sealed class CatalogService(PricingStore db) : IServiceCatalogQuery
         await db.QueryAsync<ServiceItem>(
             $"{ServiceSelect} WHERE s.active AND s.mandatory_default ORDER BY s.code",
             ct: ct);
+
+    public Task<ServiceGroup> CreateGroupAsync(GroupInput input, CancellationToken ct = default) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var name = RequireText(input.Name, 255, "Tên nhóm dịch vụ không hợp lệ.");
+            if (input.Code is null || !Regex.IsMatch(input.Code, "^[A-Z0-9_]{2,40}$"))
+                throw new DomainException(SysErrorCode.SYS_VALIDATION, "Mã nhóm gồm 2–40 chữ hoa, chữ số hoặc dấu gạch dưới.");
+
+            var id = Guid.CreateVersion7();
+            await db.ExecuteAsync(
+                "INSERT INTO pricing.service_group(id, code, name, created_by) VALUES(@id, @Code, @name, @actor)",
+                new { id, input.Code, name, actor = users.Current().Id },
+                token);
+            return new ServiceGroup(id, input.Code, name, true);
+        }, ct);
+
+    public Task<ServiceItem> CreateServiceAsync(ServiceInput input, CancellationToken ct = default) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var name = ValidateServiceInput(input);
+            if (input.Code is null || !Regex.IsMatch(input.Code, "^[A-Z0-9_-]{2,40}$"))
+                throw new DomainException(SysErrorCode.SYS_VALIDATION, "Mã dịch vụ gồm 2–40 chữ hoa, chữ số, dấu gạch dưới hoặc gạch ngang.");
+
+            var group = (await GroupsAsync(token)).SingleOrDefault(g => g.Code == input.GroupCode && g.Active)
+                ?? throw new DomainException(PricingErrorCode.ScopeInvalid, "Nhóm dịch vụ không tồn tại hoặc đã ngưng.");
+
+            var id = Guid.CreateVersion7();
+            await db.ExecuteAsync(@"
+                INSERT INTO pricing.service(id, code, name, group_id, uom, default_tax_rate, mandatory_default, created_by)
+                VALUES(@id, @Code, @name, @groupId, @Uom, @DefaultTaxRate, @MandatoryDefault, @actor)",
+                new
+                {
+                    id,
+                    input.Code,
+                    name,
+                    groupId = group.Id,
+                    input.Uom,
+                    input.DefaultTaxRate,
+                    input.MandatoryDefault,
+                    actor = users.Current().Id,
+                },
+                token);
+
+            return (await ServicesAsync(q: input.Code, ct: token)).Single(s => s.Id == id);
+        }, ct);
+
+    public Task<ServiceItem> UpdateServiceAsync(Guid id, ServiceInput input, CancellationToken ct = default) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var name = ValidateServiceInput(input);
+
+            // Serialize UoM check and catalog edits on the same service row.
+            await db.QueryAsync<Guid>("SELECT id FROM pricing.service WHERE id = @id FOR UPDATE", new { id }, token);
+            var existing = (await ServicesAsync(ct: token)).SingleOrDefault(s => s.Id == id)
+                ?? throw new DomainException(PricingErrorCode.NotFound, "Không tìm thấy dịch vụ.");
+
+            if (existing.Uom != input.Uom)
+            {
+                var used = (await db.QueryAsync<bool>(
+                    "SELECT EXISTS(SELECT 1 FROM pricing.price_list_line WHERE service_code = @Code)",
+                    new { existing.Code },
+                    token)).Single();
+                if (used)
+                    throw new DomainException(PricingErrorCode.ServiceInUse, "Dịch vụ đã được sử dụng trong bảng giá; không thể đổi đơn vị tính.");
+            }
+
+            await db.ExecuteAsync(@"
+                UPDATE pricing.service
+                SET name = @name,
+                    uom = @Uom,
+                    default_tax_rate = @DefaultTaxRate,
+                    mandatory_default = @MandatoryDefault,
+                    updated_at = now(),
+                    updated_by = @actor,
+                    version = version + 1
+                WHERE id = @id",
+                new
+                {
+                    id,
+                    name,
+                    input.Uom,
+                    input.DefaultTaxRate,
+                    input.MandatoryDefault,
+                    actor = users.Current().Id,
+                },
+                token);
+
+            return (await ServicesAsync(ct: token)).Single(s => s.Id == id);
+        }, ct);
+
+    public Task<ServiceItem> DeactivateServiceAsync(Guid id, CancellationToken ct = default) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var updated = await db.ExecuteAsync(@"
+                UPDATE pricing.service
+                SET active = false,
+                    updated_at = now(),
+                    updated_by = @actor,
+                    version = version + 1
+                WHERE id = @id",
+                new { id, actor = users.Current().Id },
+                token);
+
+            if (updated == 0)
+                throw new DomainException(PricingErrorCode.NotFound, "Không tìm thấy dịch vụ.");
+
+            return (await ServicesAsync(ct: token)).Single(s => s.Id == id);
+        }, ct);
+
+    private static string ValidateServiceInput(ServiceInput input)
+    {
+        var name = RequireText(input.Name, 255, "Tên dịch vụ không hợp lệ.");
+        if (input.Uom is null || !ValidUoms.Contains(input.Uom))
+            throw new DomainException(SysErrorCode.SYS_VALIDATION, "Đơn vị tính (UOM) không hợp lệ.");
+        if (input.DefaultTaxRate < 0 || input.DefaultTaxRate >= 1)
+            throw new DomainException(SysErrorCode.SYS_VALIDATION, "Thuế suất mặc định phải nằm trong khoảng [0, 1).");
+        return name;
+    }
+
+    private static string RequireText(string? value, int maxLength, string message)
+    {
+        var trimmed = value?.Trim();
+        if (string.IsNullOrEmpty(trimmed) || trimmed.Length > maxLength)
+            throw new DomainException(SysErrorCode.SYS_VALIDATION, message);
+        return trimmed;
+    }
 }

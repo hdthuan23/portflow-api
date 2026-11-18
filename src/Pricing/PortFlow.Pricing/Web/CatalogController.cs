@@ -11,14 +11,11 @@ namespace PortFlow.Pricing.Web;
 public sealed class CatalogController(CatalogService service) : ControllerBase
 {
     [HttpGet("service-groups")]
-    public async Task<IActionResult> Groups(CancellationToken ct) =>
-        Ok(await service.GroupsAsync(ct));
+    public async Task<IActionResult> Groups(CancellationToken ct) => Ok(await service.GroupsAsync(ct));
 
     [HttpGet("services")]
-    public async Task<IActionResult> Services(
-        [FromQuery] string? groupCode,
-        [FromQuery] bool? active,
-        [FromQuery] string? q,
-        CancellationToken ct) =>
-        Ok(await service.ServicesAsync(groupCode, active, q, ct));
+    public async Task<IActionResult> Services([FromQuery] string? groupCode, [FromQuery] bool? active,
+                                              [FromQuery] string? q,
+                                              CancellationToken ct) => Ok(await service.ServicesAsync(groupCode, active,
+                                                                                                      q, ct));
 }
