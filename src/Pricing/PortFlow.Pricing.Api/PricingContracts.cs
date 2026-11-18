@@ -1,3 +1,5 @@
+using NodaTime;
+
 namespace PortFlow.Pricing.Api;
 
 public sealed record ServiceGroup(Guid Id, string Code, string Name, bool Active);
@@ -17,24 +19,49 @@ public sealed record ServiceItem(
 /// </summary>
 public interface IServiceCatalogQuery
 {
-    // Tìm kiếm theo groupCode, active, query
     Task<IReadOnlyList<ServiceItem>> ServicesAsync(
         string? groupCode = null,
         bool? active = null,
         string? q = null,
         CancellationToken ct = default);
 
-    // Lấy thông tin 1 mã dịch vụ
     Task<ServiceItem?> ByCodeAsync(string code, CancellationToken ct = default);
 
-    // Lấy danh sách mã dịch vụ
     Task<IReadOnlyDictionary<string, ServiceItem>> ByCodesAsync(
         IReadOnlyCollection<string> codes,
         CancellationToken ct = default);
 
-    // Lấy đơn vị tính của mã dịch vụ
     Task<string> UomOfAsync(string code, CancellationToken ct = default);
 
-    // Lấy danh sách các dịch vụ bắt buộc
     Task<IReadOnlyList<ServiceItem>> MandatoryServicesAsync(CancellationToken ct = default);
+}
+
+public sealed record PriceSegment(
+    string ServiceCode,
+    LocalDate From,
+    LocalDate To,
+    decimal UnitPrice,
+    string Currency,
+    string Uom,
+    decimal MinQty,
+    Guid PriceListId,
+    int PriceListVersion,
+    string Scope,
+    Guid? SourceAddendumId);
+
+public sealed record PriceGap(string ServiceCode, LocalDate From, LocalDate To);
+
+public sealed record Resolution(IReadOnlyList<PriceSegment> Segments, IReadOnlyList<PriceGap> Gaps);
+
+/// <summary>
+/// Public price resolution contract for Billing and preview queries.
+/// </summary>
+public interface IPricingResolver
+{
+    Task<Resolution> ResolveAsync(
+        Guid contractId,
+        IReadOnlyList<string> serviceCodes,
+        LocalDate from,
+        LocalDate to,
+        CancellationToken ct = default);
 }

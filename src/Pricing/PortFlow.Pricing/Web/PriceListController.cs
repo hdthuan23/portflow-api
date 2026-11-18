@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using NodaTime;
 
 using PortFlow.Identity.Api;
+using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Application;
 using PortFlow.Shared.Domain;
 using PortFlow.Shared.Idempotency;
@@ -14,7 +15,10 @@ namespace PortFlow.Pricing.Web;
 [ApiController]
 [Route("api/v1/price-lists")]
 [Authorize]
-public sealed class PriceListController(PriceListService service) : ControllerBase
+public sealed class PriceListController(
+    PriceListService service,
+    IPricingResolver resolver,
+    PricingOptions options) : ControllerBase
 {
     [HttpGet]
     [RequirePermission(Permission.PRICE_LIST_READ)]
@@ -68,6 +72,20 @@ public sealed class PriceListController(PriceListService service) : ControllerBa
         [FromQuery] Guid? excludeId,
         CancellationToken ct) =>
         Ok(await service.OverlapCheckAsync(scope, scopeId, serviceType, validFrom, validTo, excludeId, ct));
+
+    [HttpGet("resolve")]
+    [RequirePermission(Permission.PRICE_LIST_READ)]
+    public async Task<IActionResult> Resolve(
+        [FromQuery] Guid contractId,
+        [FromQuery] string[] serviceCode,
+        [FromQuery] LocalDate from,
+        [FromQuery] LocalDate to,
+        CancellationToken ct) =>
+        Ok(await resolver.ResolveAsync(contractId, serviceCode, from, to, ct));
+
+    [HttpGet("resolver-priority")]
+    [RequirePermission(Permission.PRICE_LIST_READ)]
+    public IActionResult ResolverPriority() => Ok(options.Priority);
 
     private long ParseIfMatchVersion()
     {

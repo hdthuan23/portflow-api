@@ -1,0 +1,207 @@
+using NodaTime;
+
+using PortFlow.Pricing.Domain;
+
+namespace PortFlow.Tests.Pricing;
+
+public sealed class PricingResolverTests
+{
+    private static readonly Guid ContractId = Guid.Parse("0192f0d0-0000-7000-8000-000000009001");
+    private static readonly Guid CustomerId = Guid.Parse("0192f0b0-0000-7000-8000-000000000001");
+    private static readonly IReadOnlyList<string> DefaultPriority = ["CONTRACT", "CUSTOMER", "SERVICE_GROUP", "GLOBAL"];
+
+    private static LocalDate D(int y, int m, int d) => new(y, m, d);
+
+    private static PriceListSnapshot MakeList(
+        Guid id,
+        string scope,
+        Guid? scopeId,
+        string serviceType,
+        string status,
+        LocalDate from,
+        LocalDate? to,
+        params (string Code, decimal Price, string Uom)[] lines) =>
+        new(
+            id,
+            scope,
+            scopeId,
+            serviceType,
+            ListVersion: 1,
+            Currency: "VND",
+            Status: status,
+            ValidFrom: from,
+            ValidTo: to,
+            SourceAddendumId: null,
+            Lines: lines.ToDictionary(x => x.Code, x => new PriceLineSnapshot(x.Code, x.Price, x.Uom, 0)));
+
+    [Fact]
+    public void R01_GlobalOnly_ReturnsFullMonthSegment()
+    {
+        var globalId = Guid.NewGuid();
+        var candidates = new[]
+        {
+            MakeList(globalId, "GLOBAL", null, "*", "EFFECTIVE", D(2026, 1, 1), null, ("STO-CONT-DAY", 120_000, "CONT_DAY")),
+        };
+
+        var result = new PricingResolver().Resolve(new ResolveRequest(
+            ContractId,
+            CustomerId,
+            new Dictionary<string, string> { ["STO-CONT-DAY"] = "STORAGE" },
+            D(2026, 10, 1),
+            D(2026, 10, 31),
+            candidates,
+            DefaultPriority));
+
+        Assert.Empty(result.Gaps);
+        var seg = Assert.Single(result.Segments);
+        Assert.Equal(120_000, seg.UnitPrice);
+        Assert.Equal("GLOBAL", seg.Scope);
+        Assert.Equal(D(2026, 10, 1), seg.From);
+        Assert.Equal(D(2026, 10, 31), seg.To);
+    }
+
+    [Fact]
+    public void R02_R03_LineLevelFallback_ContractWinsWherePresentElseCustomer()
+    {
+        var gId = Guid.NewGuid();
+        var cId = Guid.NewGuid();
+        var kId = Guid.NewGuid();
+        var candidates = new[]
+        {
+            MakeList(gId, "GLOBAL", null, "*", "EFFECTIVE", D(2026, 1, 1), null,
+                ("STO-CONT-DAY", 120_000, "CONT_DAY"), ("LIFT-CONT20", 450_000, "CONT20")),
+            MakeList(cId, "CUSTOMER", CustomerId, "CONT_HANDLING", "EFFECTIVE", D(2026, 1, 1), null,
+                ("LIFT-CONT20", 400_000, "CONT20")),
+            MakeList(kId, "CONTRACT", ContractId, "STORAGE", "EFFECTIVE", D(2026, 1, 1), null,
+                ("STO-CONT-DAY", 90_000, "CONT_DAY")),
+        };
+
+        var result = new PricingResolver().Resolve(new ResolveRequest(
+            ContractId,
+            CustomerId,
+            new Dictionary<string, string>
+            {
+                ["STO-CONT-DAY"] = "STORAGE",
+                ["LIFT-CONT20"] = "CONT_HANDLING",
+            },
+            D(2026, 10, 1),
+            D(2026, 10, 31),
+            candidates,
+            DefaultPriority));
+
+        Assert.Empty(result.Gaps);
+        Assert.Equal(2, result.Segments.Count);
+        Assert.Contains(result.Segments, s => s.ServiceCode == "STO-CONT-DAY" && s.UnitPrice == 90_000 && s.Scope == "CONTRACT");
+        Assert.Contains(result.Segments, s => s.ServiceCode == "LIFT-CONT20" && s.UnitPrice == 400_000 && s.Scope == "CUSTOMER");
+    }
+
+    [Fact]
+    public void R04_R09_MidPeriodChange_IncludesSupersededForPastDays()
+    {
+        var k1 = Guid.NewGuid();
+        var k2 = Guid.NewGuid();
+        var candidates = new[]
+        {
+            MakeList(k1, "CONTRACT", ContractId, "STORAGE", "SUPERSEDED", D(2026, 3, 1), D(2026, 10, 14),
+                ("STO-CONT-DAY", 90_000, "CONT_DAY")),
+            MakeList(k2, "CONTRACT", ContractId, "STORAGE", "EFFECTIVE", D(2026, 10, 15), null,
+                ("STO-CONT-DAY", 80_000, "CONT_DAY")),
+        };
+
+        var result = new PricingResolver().Resolve(new ResolveRequest(
+            ContractId,
+            CustomerId,
+            new Dictionary<string, string> { ["STO-CONT-DAY"] = "STORAGE" },
+            D(2026, 10, 1),
+            D(2026, 10, 31),
+            candidates,
+            DefaultPriority));
+
+        Assert.Empty(result.Gaps);
+        Assert.Equal(2, result.Segments.Count);
+        Assert.Equal((D(2026, 10, 1), D(2026, 10, 14), 90_000m), (result.Segments[0].From, result.Segments[0].To, result.Segments[0].UnitPrice));
+        Assert.Equal((D(2026, 10, 15), D(2026, 10, 31), 80_000m), (result.Segments[1].From, result.Segments[1].To, result.Segments[1].UnitPrice));
+    }
+
+    [Fact]
+    public void R07_R10_IgnoresDraftAndApproved_ReturnsGapWhenMissing()
+    {
+        var kFutureApproved = Guid.NewGuid();
+        var kDraft = Guid.NewGuid();
+        var kEffective = Guid.NewGuid();
+        var candidates = new[]
+        {
+            MakeList(kDraft, "CONTRACT", ContractId, "STORAGE", "DRAFT", D(2026, 10, 1), null, ("STO-CONT-DAY", 50_000, "CONT_DAY")),
+            MakeList(kFutureApproved, "CONTRACT", ContractId, "STORAGE", "APPROVED", D(2026, 10, 1), null, ("STO-CONT-DAY", 60_000, "CONT_DAY")),
+            MakeList(kEffective, "CONTRACT", ContractId, "STORAGE", "EFFECTIVE", D(2026, 10, 5), null, ("STO-CONT-DAY", 90_000, "CONT_DAY")),
+        };
+
+        var result = new PricingResolver().Resolve(new ResolveRequest(
+            ContractId,
+            CustomerId,
+            new Dictionary<string, string> { ["STO-CONT-DAY"] = "STORAGE" },
+            D(2026, 10, 1),
+            D(2026, 10, 31),
+            candidates,
+            DefaultPriority));
+
+        var gap = Assert.Single(result.Gaps);
+        Assert.Equal(D(2026, 10, 1), gap.From);
+        Assert.Equal(D(2026, 10, 4), gap.To);
+        var seg = Assert.Single(result.Segments);
+        Assert.Equal(90_000, seg.UnitPrice);
+        Assert.Equal(D(2026, 10, 5), seg.From);
+    }
+
+    [Fact]
+    public void R11_MergesAdjacentSegmentsFromSameWinner()
+    {
+        var kId = Guid.NewGuid();
+        var sg1 = Guid.NewGuid();
+        var sg2 = Guid.NewGuid();
+        var candidates = new[]
+        {
+            MakeList(kId, "CONTRACT", ContractId, "STORAGE", "EFFECTIVE", D(2026, 10, 1), D(2026, 10, 31),
+                ("STO-CONT-DAY", 90_000, "CONT_DAY")),
+            MakeList(sg1, "SERVICE_GROUP", Guid.NewGuid(), "STORAGE", "SUPERSEDED", D(2026, 10, 1), D(2026, 10, 15),
+                ("STO-CONT-DAY", 110_000, "CONT_DAY")),
+            MakeList(sg2, "SERVICE_GROUP", Guid.NewGuid(), "STORAGE", "EFFECTIVE", D(2026, 10, 16), D(2026, 10, 31),
+                ("STO-CONT-DAY", 115_000, "CONT_DAY")),
+        };
+
+        var result = new PricingResolver().Resolve(new ResolveRequest(
+            ContractId,
+            CustomerId,
+            new Dictionary<string, string> { ["STO-CONT-DAY"] = "STORAGE" },
+            D(2026, 10, 1),
+            D(2026, 10, 31),
+            candidates,
+            DefaultPriority));
+
+        var seg = Assert.Single(result.Segments);
+        Assert.Equal(D(2026, 10, 1), seg.From);
+        Assert.Equal(D(2026, 10, 31), seg.To);
+        Assert.Equal(kId, seg.PriceListId);
+    }
+
+    [Fact]
+    public void R14_OverlappingListsInSameScope_ThrowsInvalidOperationException()
+    {
+        var k1 = Guid.NewGuid();
+        var k2 = Guid.NewGuid();
+        var candidates = new[]
+        {
+            MakeList(k1, "CONTRACT", ContractId, "STORAGE", "EFFECTIVE", D(2026, 10, 1), null, ("STO-CONT-DAY", 90_000, "CONT_DAY")),
+            MakeList(k2, "CONTRACT", ContractId, "STORAGE", "EFFECTIVE", D(2026, 10, 10), null, ("STO-CONT-DAY", 85_000, "CONT_DAY")),
+        };
+
+        Assert.Throws<InvalidOperationException>(() => new PricingResolver().Resolve(new ResolveRequest(
+            ContractId,
+            CustomerId,
+            new Dictionary<string, string> { ["STO-CONT-DAY"] = "STORAGE" },
+            D(2026, 10, 1),
+            D(2026, 10, 31),
+            candidates,
+            DefaultPriority)));
+    }
+}

@@ -1,0 +1,147 @@
+using NodaTime;
+
+using PortFlow.Pricing.Api;
+using PortFlow.Pricing.Domain;
+using PortFlow.Pricing.Infrastructure;
+using PortFlow.Shared.Domain;
+
+namespace PortFlow.Pricing.Application;
+
+public sealed class PricingResolverService(
+    PricingStore db,
+    IServiceCatalogQuery catalog,
+    PricingResolver resolver,
+    PricingOptions options) : IPricingResolver
+{
+    private sealed record CandidateHeaderRow(
+        Guid Id,
+        string Scope,
+        Guid? ScopeId,
+        string ServiceType,
+        int ListVersion,
+        string Currency,
+        string Status,
+        LocalDate ValidFrom,
+        LocalDate? ValidTo,
+        Guid? SourceAddendumId);
+
+    private sealed record CandidateLineRow(
+        Guid PriceListId,
+        string ServiceCode,
+        decimal UnitPrice,
+        string Uom,
+        decimal MinQty);
+
+    public async Task<Resolution> ResolveAsync(
+        Guid contractId,
+        IReadOnlyList<string> serviceCodes,
+        LocalDate from,
+        LocalDate to,
+        CancellationToken ct = default)
+    {
+        if (from > to)
+            throw new DomainException(PricingErrorCode.InvalidRange, "Ngày bắt đầu không được lớn hơn ngày kết thúc.");
+        if (Period.Between(from, to, PeriodUnits.Days).Days > 366)
+            throw new DomainException(SysErrorCode.SYS_VALIDATION, "Khoảng tra cứu tối đa 366 ngày.");
+
+        var distinctCodes = serviceCodes
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        if (distinctCodes.Count == 0)
+            return new Resolution([], []);
+        if (distinctCodes.Count > 100)
+            throw new DomainException(SysErrorCode.SYS_VALIDATION, "Tối đa 100 mã dịch vụ mỗi lần tra cứu.");
+
+        var catalogItems = await catalog.ByCodesAsync(distinctCodes, ct);
+        foreach (var code in distinctCodes)
+        {
+            if (!catalogItems.ContainsKey(code))
+                throw new DomainException(PricingErrorCode.NotFound, $"Không tìm thấy dịch vụ '{code}'.");
+        }
+
+        var serviceGroups = distinctCodes.ToDictionary(c => c, c => catalogItems[c].GroupCode);
+        var groupCodes = serviceGroups.Values.Distinct().ToArray();
+        var customerId = await LookupCustomerIdAsync(contractId, ct);
+        var candidates = await LoadCandidatesAsync(contractId, customerId, groupCodes, from, to, ct);
+
+        var request = new ResolveRequest(contractId, customerId, serviceGroups, from, to, candidates, options.Priority);
+        return resolver.Resolve(request);
+    }
+
+    private async Task<Guid?> LookupCustomerIdAsync(Guid contractId, CancellationToken ct)
+    {
+        // Safe lookup: returns null if contract table/row does not exist yet on base branch.
+        var tableExists = await db.QuerySingleOrDefaultAsync<string?>(
+            "SELECT to_regclass('contract.contract')::text",
+            ct: ct);
+        if (tableExists is null)
+            return null;
+
+        return await db.QuerySingleOrDefaultAsync<Guid?>(
+            "SELECT customer_id FROM contract.contract WHERE id = @contractId",
+            new { contractId },
+            ct);
+    }
+
+    private async Task<List<PriceListSnapshot>> LoadCandidatesAsync(
+        Guid contractId,
+        Guid? customerId,
+        string[] groupCodes,
+        LocalDate from,
+        LocalDate to,
+        CancellationToken ct)
+    {
+        var headers = await db.QueryAsync<CandidateHeaderRow>(@"
+            SELECT id, scope, scope_id AS ScopeId, service_type AS ServiceType,
+                   list_version AS ListVersion, currency, status,
+                   valid_from AS ValidFrom, valid_to AS ValidTo,
+                   source_addendum_id AS SourceAddendumId
+            FROM pricing.price_list
+            WHERE status IN ('EFFECTIVE', 'SUPERSEDED', 'EXPIRED')
+              AND daterange(valid_from, valid_to, '[]') && daterange(@from, @to, '[]')
+              AND (
+                    (scope = 'CONTRACT' AND scope_id = @contractId AND service_type = ANY(@groupCodes))
+                 OR (@customerId::uuid IS NOT NULL AND scope = 'CUSTOMER' AND scope_id = @customerId AND service_type = ANY(@groupCodes))
+                 OR (scope = 'SERVICE_GROUP' AND service_type = ANY(@groupCodes))
+                 OR (scope = 'GLOBAL' AND service_type = '*')
+              )",
+            new { contractId, customerId, groupCodes, from, to },
+            ct);
+
+        if (headers.Count == 0)
+            return [];
+
+        var ids = headers.Select(h => h.Id).ToArray();
+        var lines = await db.QueryAsync<CandidateLineRow>(@"
+            SELECT price_list_id AS PriceListId, service_code AS ServiceCode,
+                   unit_price AS UnitPrice, uom, min_qty AS MinQty
+            FROM pricing.price_list_line
+            WHERE price_list_id = ANY(@ids)",
+            new { ids },
+            ct);
+
+        var linesByList = lines
+            .GroupBy(l => l.PriceListId)
+            .ToDictionary(
+                g => g.Key,
+                g => (IReadOnlyDictionary<string, PriceLineSnapshot>)g.ToDictionary(
+                    x => x.ServiceCode,
+                    x => new PriceLineSnapshot(x.ServiceCode, x.UnitPrice, x.Uom, x.MinQty)));
+
+        return headers.Select(h => new PriceListSnapshot(
+            h.Id,
+            h.Scope,
+            h.ScopeId,
+            h.ServiceType,
+            h.ListVersion,
+            h.Currency,
+            h.Status,
+            h.ValidFrom,
+            h.ValidTo,
+            h.SourceAddendumId,
+            linesByList.GetValueOrDefault(h.Id) ?? new Dictionary<string, PriceLineSnapshot>())).ToList();
+    }
+}
