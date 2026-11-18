@@ -107,10 +107,7 @@ public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender
             filter.RootType ?? "AUDIT_QUERY", filter.RootId ?? Guid.NewGuid(), "EXPORTED",
             Payload: new { filter.RootType, filter.RootId, filter.ActorId, filter.Action, filter.From, filter.To, filter.CorrelationId }), ct);
 
-        await using var writer = new StreamWriter(output, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), 16 * 1024, leaveOpen: true)
-        {
-            AutoFlush = true,
-        };
+        await using var writer = new StreamWriter(output, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), 16 * 1024, leaveOpen: true);
         await writer.WriteLineAsync("occurred_at,actor,on_behalf_of,entity_type,entity_id,action,from_status,to_status,note,correlation_id,hash");
         var query = Filter(db.Entries.AsNoTracking(), null, null, filter.ActorId, filter.Action,
             filter.From, filter.To, filter.CorrelationId);
@@ -120,7 +117,7 @@ public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender
             var line = string.Join(',', Csv(entry.OccurredAt.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffffzzz")),
                 Csv(entry.ActorNameSnapshot), Csv(entry.OnBehalfOf?.ToString()), Csv(entry.EntityType), Csv(entry.EntityId.ToString()),
                 Csv(entry.Action), Csv(entry.FromStatus), Csv(entry.ToStatus), Csv(entry.Note), Csv(entry.CorrelationId), Csv(entry.Hash));
-            await writer.WriteLineAsync(line);
+            await writer.WriteLineAsync(line.AsMemory(), ct);
         }
         await writer.FlushAsync(ct);
     }

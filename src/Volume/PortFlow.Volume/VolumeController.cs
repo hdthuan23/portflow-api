@@ -6,8 +6,11 @@ using PortFlow.Shared.Security;
 namespace PortFlow.Volume;
 
 [ApiController, Route("api/v1/volume-periods")]
-public sealed class VolumeController(VolumeService service, VolumeExtendedService extended, VolumeImportService imports, ICurrentUserProvider users) : ControllerBase
+public sealed class VolumeController(VolumeService service, VolumeExtendedService extended, VolumeImportService imports, IContractQuery contracts, ICurrentUserProvider users) : ControllerBase
 {
+    [HttpGet("contracts"), RequirePermission(Permission.VOLUME_READ)]
+    public Task<IReadOnlyList<ContractOption>> Contracts() => contracts.ListActiveOptionsAsync(HttpContext.RequestAborted);
+
     [HttpPost, RequirePermission(Permission.VOLUME_RECORD)]
     public Task<PeriodResponse> Create(CreatePeriodRequest request) => service.CreateAsync(request, users.Current().Id, HttpContext.RequestAborted);
     [HttpGet, RequirePermission(Permission.VOLUME_READ)]
