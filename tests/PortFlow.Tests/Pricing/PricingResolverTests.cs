@@ -317,4 +317,47 @@ public sealed class PricingResolverTests
         Assert.Equal("2026-10-14", cmp.HeaderChanges["validTo"][0]);
         Assert.Null(cmp.HeaderChanges["validTo"][1]);
     }
+
+    [Theory]
+    [InlineData(31, null)]
+    [InlineData(30, 30)]
+    [InlineData(28, 30)]
+    [InlineData(16, 30)]
+    [InlineData(15, 15)]
+    [InlineData(8, 15)]
+    [InlineData(7, 7)]
+    [InlineData(1, 7)]
+    [InlineData(0, null)]
+    [InlineData(-1, null)]
+    public void ResolveReminderThreshold_SelectsLowestCrossedThreshold(int daysLeft, int? expected)
+    {
+        Assert.Equal(expected, PortFlow.Pricing.Application.PricingApproval.ResolveReminderThreshold(daysLeft));
+    }
+
+    [Fact]
+    public void BuildExpiringPage_HandlesCursorPaginationAndLastPage()
+    {
+        var id1 = Guid.Parse("00000000-0000-0000-0000-000000000001");
+        var id2 = Guid.Parse("00000000-0000-0000-0000-000000000002");
+        var id3 = Guid.Parse("00000000-0000-0000-0000-000000000003");
+        var owner = Guid.NewGuid();
+        var dept = Guid.NewGuid();
+
+        var rows = new List<PortFlow.Pricing.Api.ExpiringPriceListItem>
+        {
+            new(id1, "BG-1", "A", "GLOBAL", null, D(2026, 11, 20), owner, dept),
+            new(id2, "BG-2", "B", "GLOBAL", null, D(2026, 11, 25), owner, dept),
+            new(id3, "BG-3", "C", "GLOBAL", null, D(2026, 11, 30), owner, dept),
+        };
+
+        var page1 = PortFlow.Pricing.Application.PriceListService.BuildExpiringPage(rows, 2);
+        Assert.True(page1.HasMore);
+        Assert.Equal(2, page1.Items.Count);
+        Assert.Equal(new PortFlow.Pricing.Api.ExpiringPriceListCursor(D(2026, 11, 25), id2), page1.NextCursor);
+
+        var page2 = PortFlow.Pricing.Application.PriceListService.BuildExpiringPage([rows[2]], 2);
+        Assert.False(page2.HasMore);
+        Assert.Single(page2.Items);
+        Assert.Null(page2.NextCursor);
+    }
 }

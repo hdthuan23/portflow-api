@@ -95,12 +95,43 @@ public sealed record PriceReference(
     string Currency,
     Guid? SourceAddendumId);
 
+public sealed record ExpiringPriceListCursor(LocalDate ValidTo, Guid Id);
+
+public sealed record ExpiringPriceListItem(
+    Guid Id,
+    string Code,
+    string Name,
+    string Scope,
+    Guid? ScopeId,
+    LocalDate ValidTo,
+    Guid? OwnerId,
+    Guid? OwnerDepartmentId);
+
+public sealed record ExpiringPriceListPage(
+    IReadOnlyList<ExpiringPriceListItem> Items,
+    ExpiringPriceListCursor? NextCursor,
+    bool HasMore);
+
 public interface IPriceListReadApi
 {
     Task<IReadOnlyList<PriceReference>> HistoryAsync(
         string scope,
         Guid? scopeId,
         string serviceType,
+        CancellationToken ct = default);
+
+    Task<ExpiringPriceListPage> GetExpiringPriceListsAsync(
+        LocalDate fromDate,
+        LocalDate toDate,
+        ExpiringPriceListCursor? cursor = null,
+        int limit = 100,
+        CancellationToken ct = default);
+}
+
+public interface IPriceListLifecycleApi
+{
+    Task<bool> PublishExpiringSoonAsync(
+        Guid priceListId,
         CancellationToken ct = default);
 }
 

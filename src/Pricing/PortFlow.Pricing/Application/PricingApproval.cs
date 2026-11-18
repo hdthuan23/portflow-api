@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using NodaTime;
 
 using PortFlow.Pricing.Api;
@@ -24,7 +25,7 @@ public sealed class PricingApproval(
     ICurrentUserProvider users,
     DomainEventPublisher events,
     EventMetadataFactory metadata,
-    PricingOptions options) : IApprovableDocumentHandler
+    PricingOptions options) : IApprovableDocumentHandler, IPriceListLifecycleApi
 {
     public string DocumentType => "PRICE_LIST";
 
@@ -316,6 +317,65 @@ public sealed class PricingApproval(
         if (evt is not null)
             await events.PublishAsync(evt, ct);
     }
+
+    private sealed record ExpiringRow(
+        Guid Id,
+        string Code,
+        Guid? ScopeId,
+        string Status,
+        LocalDate? ValidTo,
+        Guid? CreatedBy);
+
+    public static int? ResolveReminderThreshold(int daysLeft) => daysLeft switch
+    {
+        <= 0 => null,
+        <= 7 => 7,
+        <= 15 => 15,
+        <= 30 => 30,
+        _ => null,
+    };
+
+    public Task<bool> PublishExpiringSoonAsync(Guid priceListId, CancellationToken ct = default) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var row = await db.QuerySingleOrDefaultAsync<ExpiringRow>(@"
+                SELECT id AS Id,
+                       code AS Code,
+                       scope_id AS ScopeId,
+                       status AS Status,
+                       valid_to AS ValidTo,
+                       created_by AS CreatedBy
+                FROM pricing.price_list
+                WHERE id = @priceListId
+                FOR UPDATE",
+                new { priceListId },
+                token);
+
+            if (row is null || row.Status != "EFFECTIVE" || row.ValidTo is not { } validTo)
+                return false;
+
+            var daysLeft = Period.Between(clock.Today(), validTo, PeriodUnits.Days).Days;
+            if (ResolveReminderThreshold(daysLeft) is not { } threshold)
+                return false;
+
+            var meta = metadata.Create();
+            var inserted = await db.QuerySingleOrDefaultAsync<int?>(@"
+                INSERT INTO pricing.expiry_notice (price_list_id, valid_to, days_before, event_id)
+                VALUES (@priceListId, @validTo, @threshold, @eventId)
+                ON CONFLICT (price_list_id, valid_to, days_before) DO NOTHING
+                RETURNING 1",
+                new { priceListId = row.Id, validTo, threshold, eventId = meta.EventId },
+                token);
+
+            if (inserted is null)
+                return false;
+
+            await events.PublishAsync(
+                new PriceListExpiringSoon(meta, row.Id, row.Code, row.ScopeId, validTo, daysLeft, row.CreatedBy),
+                token);
+
+            return true;
+        }, ct);
 }
 
 public sealed class PriceListLifecycleJob(PricingApproval approval) : IScheduledJob
@@ -328,4 +388,47 @@ public sealed class PriceListLifecycleJob(PricingApproval approval) : IScheduled
 
     public Task RunAsync(CancellationToken cancellationToken) =>
         approval.RunLifecycleAsync(cancellationToken);
+}
+
+public sealed class PriceListExpiryReminderJob(
+    IPriceListReadApi readApi,
+    IPriceListLifecycleApi lifecycleApi,
+    IBusinessClock clock,
+    PricingOptions options,
+    ILogger<PriceListExpiryReminderJob> logger) : IScheduledJob
+{
+    public string Name => "pricing-expiry-reminder";
+
+    public JobSchedule Schedule => JobSchedule.ByCron("0 0 8 * * *");
+
+    public async Task RunAsync(CancellationToken cancellationToken)
+    {
+        if (!options.EnableBuiltInExpiryReminderJob)
+            return;
+
+        var today = clock.Today();
+        var maxDate = today.PlusDays(30);
+        ExpiringPriceListCursor? cursor = null;
+
+        while (true)
+        {
+            var page = await readApi.GetExpiringPriceListsAsync(today, maxDate, cursor, 100, cancellationToken);
+            foreach (var item in page.Items)
+            {
+                try
+                {
+                    await lifecycleApi.PublishExpiringSoonAsync(item.Id, cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning(ex, "Failed to publish expiry reminder for price list {PriceListId}", item.Id);
+                }
+            }
+
+            if (!page.HasMore || page.NextCursor is null)
+                break;
+
+            cursor = page.NextCursor;
+        }
+    }
 }

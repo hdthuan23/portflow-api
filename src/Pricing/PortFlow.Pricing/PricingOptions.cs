@@ -8,6 +8,8 @@ public sealed class PricingOptions
     public IReadOnlyList<string> Priority { get; set; } =
         ["CONTRACT", "CUSTOMER", "SERVICE_GROUP", "GLOBAL"];
 
+    public bool EnableBuiltInExpiryReminderJob { get; set; } = true;
+
     public static bool IsValidPriority(IReadOnlyCollection<string>? priority) =>
         priority is not null
         && priority.Count == 4

@@ -624,6 +624,61 @@ public sealed class PriceListService(
             p.SourceAddendumId)).ToList();
     }
 
+    public async Task<ExpiringPriceListPage> GetExpiringPriceListsAsync(
+        LocalDate fromDate,
+        LocalDate toDate,
+        ExpiringPriceListCursor? cursor = null,
+        int limit = 100,
+        CancellationToken ct = default)
+    {
+        if (fromDate > toDate)
+            return new ExpiringPriceListPage(Array.Empty<ExpiringPriceListItem>(), null, false);
+
+        var pageSize = Math.Clamp(limit, 1, 500);
+        var take = pageSize + 1;
+
+        var rows = await db.QueryAsync<ExpiringPriceListItem>(@"
+            SELECT id AS Id,
+                   code AS Code,
+                   name AS Name,
+                   scope AS Scope,
+                   scope_id AS ScopeId,
+                   valid_to AS ValidTo,
+                   created_by AS OwnerId,
+                   owner_department_id AS OwnerDepartmentId
+            FROM pricing.price_list
+            WHERE status = 'EFFECTIVE'
+              AND valid_to IS NOT NULL
+              AND valid_to >= @fromDate
+              AND valid_to <= @toDate
+              AND (@cursorValidTo IS NULL OR (valid_to, id) > (@cursorValidTo, @cursorId))
+            ORDER BY valid_to ASC, id ASC
+            LIMIT @take",
+            new
+            {
+                fromDate,
+                toDate,
+                cursorValidTo = cursor?.ValidTo,
+                cursorId = cursor?.Id,
+                take,
+            },
+            ct);
+
+        return BuildExpiringPage(rows, pageSize);
+    }
+
+    public static ExpiringPriceListPage BuildExpiringPage(
+        IReadOnlyList<ExpiringPriceListItem> rows,
+        int pageSize)
+    {
+        if (rows.Count <= pageSize)
+            return new ExpiringPriceListPage(rows, null, false);
+
+        var items = rows.Take(pageSize).ToList();
+        var last = items[^1];
+        return new ExpiringPriceListPage(items, new ExpiringPriceListCursor(last.ValidTo, last.Id), true);
+    }
+
     public async Task<IReadOnlyList<PriceAuditDto>> HistoryAsync(Guid id, CancellationToken ct = default)
     {
         var row = await LoadHeaderAsync(id, locked: false, ct);
