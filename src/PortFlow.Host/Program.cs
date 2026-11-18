@@ -1,3 +1,5 @@
+using PortFlow.Notification;
+using PortFlow.Notification.Realtime;
 using PortFlow.Identity;
 using PortFlow.Shared;
 using PortFlow.Shared.Config;
@@ -14,9 +16,12 @@ builder.Configuration.AddLegacyEnvironmentVariables();
 builder.AddPortFlowShared();
 builder.AddPortFlowIdentity();
 builder.AddPortFlowWorkflow();
+var serveApi = builder.Configuration.GetValue("Portflow:Api:Enabled", true);
+builder.Services.AddPortFlowNotifications(serveApi);
 
 var app = builder.Build();
 app.UsePortFlowShared();
+if (serveApi) app.MapHub<NotificationHub>(NotificationHub.Path, options => options.CloseOnAuthenticationExpiration = true);
 app.Run();
 
 public partial class Program;

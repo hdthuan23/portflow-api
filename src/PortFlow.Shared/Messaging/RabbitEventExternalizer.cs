@@ -41,7 +41,9 @@ public sealed class RabbitEventExternalizer(RabbitConnectionProvider connections
         try
         {
             var channel = await ChannelAsync(timeout.Token);
-            await channel.BasicPublishAsync(target.Exchange, target.RoutingKey, mandatory: false, properties, body,
+            // RabbitMQ.Client confirm tracking faults this await on basic.return or nack.
+            // Do not replace it with an ACK-only callback: returns precede confirms.
+            await channel.BasicPublishAsync(target.Exchange, target.RoutingKey, mandatory: target.Mandatory, properties, body,
                 timeout.Token);
         }
         catch

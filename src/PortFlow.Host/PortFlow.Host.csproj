@@ -10,4 +10,7 @@
     <ProjectReference Include="..\ESign\PortFlow.ESign\PortFlow.ESign.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="../Notification/PortFlow.Notification/PortFlow.Notification.csproj" />
+  </ItemGroup>
 </Project>

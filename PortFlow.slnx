@@ -27,6 +27,9 @@
     <Project Path="src/Workflow/PortFlow.Workflow.Api/PortFlow.Workflow.Api.csproj" />
     <Project Path="src/Workflow/PortFlow.Workflow/PortFlow.Workflow.csproj" />
   </Folder>
+  <Folder Name="/src/Notification/">
+    <Project Path="src/Notification/PortFlow.Notification/PortFlow.Notification.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/PortFlow.Tests/PortFlow.Tests.csproj" />
   </Folder>
