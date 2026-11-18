@@ -258,4 +258,18 @@ public sealed class PricingResolverTests
         // Valid date after BilledThrough and within [ValidFrom+1 .. ValidTo] succeeds
         PortFlow.Pricing.Application.PricingApproval.ValidateNewVersionDates(from, to, billed, D(2026, 11, 1));
     }
+
+    [Fact]
+    public void LifecycleTransitions_AllowScheduledActivationSupersedeAndExpiry()
+    {
+        PortFlow.Pricing.Domain.PriceListTransitions.Ensure("APPROVED", "EFFECTIVE");
+        PortFlow.Pricing.Domain.PriceListTransitions.Ensure("EFFECTIVE", "SUPERSEDED");
+        PortFlow.Pricing.Domain.PriceListTransitions.Ensure("EFFECTIVE", "EXPIRED");
+
+        // APPROVED cannot jump directly to EXPIRED or SUPERSEDED without passing through EFFECTIVE.
+        Assert.Throws<PortFlow.Shared.Domain.DomainException>(() =>
+            PortFlow.Pricing.Domain.PriceListTransitions.Ensure("APPROVED", "EXPIRED"));
+        Assert.Throws<PortFlow.Shared.Domain.DomainException>(() =>
+            PortFlow.Pricing.Domain.PriceListTransitions.Ensure("APPROVED", "SUPERSEDED"));
+    }
 }

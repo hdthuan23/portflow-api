@@ -10,6 +10,7 @@ using PortFlow.Pricing.Infrastructure;
 using PortFlow.Pricing.Web;
 using PortFlow.Shared.Outbox;
 using PortFlow.Shared.Persistence;
+using PortFlow.Shared.Scheduling;
 using PortFlow.Workflow.Api;
 using PortFlow.Workflow.Api.Events;
 
@@ -37,6 +38,7 @@ public static class PricingModule
         services.AddScoped<IPricingSnapshotService>(sp => sp.GetRequiredService<PricingSnapshotService>());
         services.AddScoped<IApprovableDocumentHandler>(sp => sp.GetRequiredService<PricingApproval>());
         services.AddScoped<IScopeResolver, PricingScopeResolver>();
+        services.AddScheduledJob<PriceListLifecycleJob>();
         services.AddDomainEventListener<IPriceListEvent, PricingNotifications>();
         services.AddDomainEventListener<StepAssigned, PricingStepNotifications>();
         services.AddDomainEventListener<RevisionRequested, PricingRevisionNotifications>();

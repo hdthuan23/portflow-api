@@ -6,6 +6,7 @@ using PortFlow.Pricing.Infrastructure;
 using PortFlow.Shared.Domain;
 using PortFlow.Shared.Events;
 using PortFlow.Shared.Persistence;
+using PortFlow.Shared.Scheduling;
 using PortFlow.Shared.Security;
 using PortFlow.Shared.Time;
 using PortFlow.Workflow.Api;
@@ -82,6 +83,42 @@ public sealed class PricingApproval(
 
     public Task OnRevisionRequestedAsync(Guid documentId, string? comment, CancellationToken ct) =>
         ReturnToSubmitterAsync(documentId, "DRAFT", comment, ct);
+
+    public Task RunLifecycleAsync(CancellationToken ct = default) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var today = clock.Today();
+            var ids = await db.QueryAsync<Guid>(@"
+                SELECT id
+                FROM pricing.price_list
+                WHERE (status = 'APPROVED' AND valid_from <= @today)
+                   OR (status = 'EFFECTIVE' AND valid_to < @today)
+                ORDER BY valid_from, id",
+                new { today },
+                token);
+
+            foreach (var id in ids)
+            {
+                var p = await LockAndLoadAsync(id, token);
+                if (p.Status == "APPROVED" && p.ValidFrom <= today)
+                {
+                    if (p.PreviousVersionId is { } prevId)
+                    {
+                        var previous = await LoadHeaderAsync(prevId, locked: true, token);
+                        if (previous.Status == "EFFECTIVE")
+                            await TransitionStateAsync(previous, "SUPERSEDED", token);
+                    }
+
+                    var effective = await TransitionStateAsync(p, "EFFECTIVE", token);
+                    if (effective.ValidTo is { } end && end < today)
+                        await TransitionStateAsync(effective, effective.SupersededById is null ? "EXPIRED" : "SUPERSEDED", token);
+                }
+                else if (p.Status == "EFFECTIVE" && p.ValidTo is { } end && end < today)
+                {
+                    await TransitionStateAsync(p, p.SupersededById is null ? "EXPIRED" : "SUPERSEDED", token);
+                }
+            }
+        }, ct);
 
     private Task ReturnToSubmitterAsync(Guid documentId, string targetStatus, string? comment, CancellationToken ct) =>
         tx.ExecuteAsync(async token =>
@@ -279,4 +316,16 @@ public sealed class PricingApproval(
         if (evt is not null)
             await events.PublishAsync(evt, ct);
     }
+}
+
+public sealed class PriceListLifecycleJob(PricingApproval approval) : IScheduledJob
+{
+    public string Name => "pricing-lifecycle";
+
+    public JobSchedule Schedule => JobSchedule.WithFixedDelay(TimeSpan.FromMinutes(1));
+
+    public TimeSpan? InitialDelay => TimeSpan.FromSeconds(5);
+
+    public Task RunAsync(CancellationToken cancellationToken) =>
+        approval.RunLifecycleAsync(cancellationToken);
 }
