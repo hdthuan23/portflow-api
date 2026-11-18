@@ -61,6 +61,32 @@ public sealed class PriceListController(
         CancellationToken ct) =>
         Ok(await service.ReplaceLinesAsync(id, ParseIfMatchVersion(), lines, ct));
 
+    [HttpPost("{id:guid}/submit")]
+    [RequirePermission(Permission.PRICE_LIST_SUBMIT)]
+    [Idempotent]
+    public async Task<IActionResult> Submit(Guid id, CancellationToken ct) =>
+        Ok(await service.SubmitAsync(id, ct));
+
+    [HttpPost("{id:guid}/revise")]
+    [RequirePermission(Permission.PRICE_LIST_CREATE)]
+    [Idempotent]
+    public async Task<IActionResult> Revise(Guid id, CancellationToken ct) =>
+        Ok(await service.ReviseAsync(id, ct));
+
+    [HttpPost("{id:guid}/cancel")]
+    [RequirePermission(Permission.PRICE_LIST_CREATE)]
+    [Idempotent]
+    public async Task<IActionResult> Cancel(
+        Guid id,
+        [FromBody] CancelPriceListInput? input = null,
+        CancellationToken ct = default) =>
+        Ok(await service.CancelAsync(id, input?.Reason, ct));
+
+    [HttpGet("{id:guid}/history")]
+    [RequirePermission(Permission.PRICE_LIST_READ)]
+    public async Task<IActionResult> History(Guid id, CancellationToken ct) =>
+        Ok(await service.HistoryAsync(id, ct));
+
     [HttpGet("overlap-check")]
     [RequirePermission(Permission.PRICE_LIST_READ)]
     public async Task<IActionResult> OverlapCheck(

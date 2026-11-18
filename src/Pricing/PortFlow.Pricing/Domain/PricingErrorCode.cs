@@ -12,6 +12,24 @@ public sealed record PricingErrorCode(string Code, HttpStatusCode Status, string
     public static readonly PricingErrorCode NotEditable =
         new("PRC_NOT_EDITABLE", HttpStatusCode.Conflict, "Chỉ được chỉnh sửa bảng giá ở trạng thái Nháp (DRAFT).");
 
+    public static readonly PricingErrorCode InvalidTransition =
+        new("PRC_INVALID_TRANSITION", HttpStatusCode.Conflict, "Chuyển trạng thái bảng giá không hợp lệ.");
+
+    public static readonly PricingErrorCode EmptyLines =
+        new("PRC_EMPTY_LINES", HttpStatusCode.UnprocessableEntity, "Bảng giá phải có ít nhất một dòng giá.");
+
+    public static readonly PricingErrorCode ScopeTargetInvalid =
+        new("PRC_SCOPE_TARGET_INVALID", HttpStatusCode.UnprocessableEntity, "Đối tượng áp dụng (Khách hàng/Hợp đồng) không tồn tại hoặc không hợp lệ.");
+
+    public static readonly PricingErrorCode VersionNotLatest =
+        new("PRC_VERSION_NOT_LATEST", HttpStatusCode.Conflict, "Chỉ được tạo phiên bản thay thế từ phiên bản mới nhất đã duyệt.");
+
+    public static readonly PricingErrorCode NewVersionDateInvalid =
+        new("PRC_NEW_VERSION_DATE_INVALID", HttpStatusCode.UnprocessableEntity, "Ngày bắt đầu phiên bản mới phải sau ngày bắt đầu và nằm trong kỳ của phiên bản trước.");
+
+    public static readonly PricingErrorCode RetroactiveBilled =
+        new("PRC_RETROACTIVE_BILLED", HttpStatusCode.Conflict, "Không được thay đổi giá trong kỳ đã dùng lập bảng thanh toán.");
+
     public static readonly PricingErrorCode Overlap =
         new("PRC_OVERLAP", HttpStatusCode.Conflict, "Khoảng thời gian hiệu lực bị chồng lấn với bảng giá khác.");
 

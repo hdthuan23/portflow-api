@@ -1,4 +1,8 @@
+using System.Text.Json;
+
 using NodaTime;
+
+using PortFlow.Workflow.Api;
 
 namespace PortFlow.Pricing.Application;
 
@@ -50,8 +54,27 @@ public sealed record PriceListDetail(
     Instant CreatedAt,
     Instant? UpdatedAt,
     IReadOnlyList<PriceLineDto> Lines,
-    object? Workflow,
+    WorkflowProgress? Workflow,
     IReadOnlyList<string> AllowedActions);
+
+public sealed record SubmitPriceListResult(
+    Guid Id,
+    string Status,
+    Guid WorkflowInstanceId,
+    int? CurrentStepOrder,
+    string? CurrentStepName,
+    IReadOnlyList<Guid> AssigneeIds);
+
+public sealed record CancelPriceListInput(string? Reason = null);
+
+public sealed record PriceAuditDto(
+    Guid Id,
+    Instant At,
+    string ActorName,
+    string Action,
+    string? Comment,
+    JsonElement Snapshot,
+    JsonElement? BeforeSnapshot);
 
 public sealed record LineInput(
     string? ServiceCode,

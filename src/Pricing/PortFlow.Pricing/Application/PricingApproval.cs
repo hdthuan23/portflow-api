@@ -1,0 +1,234 @@
+using NodaTime;
+
+using PortFlow.Pricing.Api;
+using PortFlow.Pricing.Domain;
+using PortFlow.Pricing.Infrastructure;
+using PortFlow.Shared.Domain;
+using PortFlow.Shared.Events;
+using PortFlow.Shared.Persistence;
+using PortFlow.Shared.Security;
+using PortFlow.Shared.Time;
+using PortFlow.Workflow.Api;
+
+namespace PortFlow.Pricing.Application;
+
+/// <summary>
+/// Handles PRICE_LIST workflow callbacks inside the same DbSession transaction as WorkflowEngine.
+/// Separated from <see cref="PriceListService"/> to avoid a circular dependency with <see cref="IWorkflowService"/>.
+/// </summary>
+public sealed class PricingApproval(
+    PricingStore db,
+    ITransactionRunner tx,
+    IBusinessClock clock,
+    ICurrentUserProvider users,
+    DomainEventPublisher events,
+    EventMetadataFactory metadata) : IApprovableDocumentHandler
+{
+    public string DocumentType => "PRICE_LIST";
+
+    internal sealed record HeaderRow(
+        Guid Id,
+        string Code,
+        string Scope,
+        Guid? ScopeId,
+        string ServiceType,
+        string Name,
+        int ListVersion,
+        int RevisionNumber,
+        string Currency,
+        string Status,
+        LocalDate ValidFrom,
+        LocalDate? ValidTo,
+        bool UsedInBilling,
+        LocalDate? BilledThrough,
+        Guid? PreviousVersionId,
+        Guid? SupersededById,
+        Guid? SourceAddendumId);
+
+    public Task OnStepStartedAsync(Guid documentId, int stepOrder, CancellationToken ct) =>
+        Task.CompletedTask;
+
+    public async Task<DocumentSummary> SummarizeAsync(Guid documentId, CancellationToken ct)
+    {
+        var p = await LoadHeaderAsync(documentId, locked: false, ct);
+        var total = await db.QuerySingleOrDefaultAsync<decimal?>(
+            "SELECT coalesce(sum(unit_price), 0) FROM pricing.price_list_line WHERE price_list_id = @id",
+            new { id = documentId },
+            ct) ?? 0m;
+        return new DocumentSummary(p.Code, p.Name, null, total, p.Currency);
+    }
+
+    public Task OnApprovedAsync(Guid documentId, ApprovalOutcome outcome, CancellationToken ct) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var p = await LockAndLoadAsync(documentId, token);
+            if (p.Status != "SUBMITTED")
+                throw new DomainException(PricingErrorCode.InvalidTransition, "Bảng giá chưa ở trạng thái chờ duyệt (SUBMITTED).");
+            await ApproveInternalAsync(p, token);
+        }, ct);
+
+    public Task OnRejectedAsync(Guid documentId, string? comment, CancellationToken ct) =>
+        ReturnToSubmitterAsync(documentId, "REJECTED", comment, ct);
+
+    public Task OnRevisionRequestedAsync(Guid documentId, string? comment, CancellationToken ct) =>
+        ReturnToSubmitterAsync(documentId, "DRAFT", comment, ct);
+
+    private Task ReturnToSubmitterAsync(Guid documentId, string targetStatus, string? comment, CancellationToken ct) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var p = await LockAndLoadAsync(documentId, token);
+            if (p.Status != "SUBMITTED")
+                throw new DomainException(PricingErrorCode.InvalidTransition, "Bảng giá chưa ở trạng thái chờ duyệt (SUBMITTED).");
+            await TransitionStateAsync(p, targetStatus, token, comment);
+        }, ct);
+
+    internal async Task ApproveInternalAsync(HeaderRow p, CancellationToken token)
+    {
+        var today = clock.Today();
+
+        if (p.PreviousVersionId is { } previousId)
+        {
+            var previous = await LoadHeaderAsync(previousId, locked: true, token);
+            if (previous.Status is not ("APPROVED" or "EFFECTIVE") && !(p.SourceAddendumId is not null && previous.Status == "EXPIRED"))
+                throw new DomainException(PricingErrorCode.VersionNotLatest, "Phiên bản trước không còn cho phép thay thế.");
+
+            ValidateNewVersionDates(previous.ValidFrom, previous.ValidTo, previous.BilledThrough, p.ValidFrom);
+            if (p.Currency != previous.Currency)
+                throw new DomainException(PricingErrorCode.ScopeInvalid, "Không thể đổi tiền tệ giữa các phiên bản.");
+
+            var shortenedTo = p.ValidFrom.PlusDays(-1);
+            if (p.ValidFrom <= today && previous.Status != "EXPIRED")
+            {
+                if (previous.Status == "APPROVED")
+                    await UpdateParentAndStateAsync(previous, shortenedTo, p.Id, "EFFECTIVE", token);
+                await UpdateParentAndStateAsync(previous with { ValidTo = shortenedTo, SupersededById = p.Id, Status = previous.Status == "APPROVED" ? "EFFECTIVE" : previous.Status },
+                    shortenedTo, p.Id, "SUPERSEDED", token);
+            }
+            else
+            {
+                var before = await db.SnapshotAsync(previous.Id, token);
+                await db.ExecuteAsync(@"
+                    UPDATE pricing.price_list
+                    SET valid_to = @shortenedTo,
+                        superseded_by_id = @supersededById,
+                        version = version + 1,
+                        updated_at = now(),
+                        updated_by = @actor
+                    WHERE id = @id",
+                    new { id = previous.Id, shortenedTo, supersededById = p.Id, actor = users.Current().Id },
+                    token);
+                await db.RecordAuditAsync(previous.Id, users.Current().Id, "VALIDITY_SHORTENED", token, beforeSnapshot: before);
+            }
+        }
+
+        var nextStatus = p.ValidFrom > today ? "APPROVED" : "EFFECTIVE";
+        var updated = await TransitionStateAsync(p, nextStatus, token);
+        if (updated.Status == "EFFECTIVE" && updated.ValidTo is { } validTo && validTo < today)
+            await TransitionStateAsync(updated, "EXPIRED", token);
+
+        // Enforce deferred exclusion constraint immediately inside this transaction so any overlap rolls back the workflow step.
+        await db.ExecuteAsync("SET CONSTRAINTS pricing.ex_pl_overlap IMMEDIATE", ct: token);
+    }
+
+    internal static void ValidateNewVersionDates(LocalDate from, LocalDate? to, LocalDate? billedThrough, LocalDate nextFrom)
+    {
+        if (nextFrom <= from || (to is not null && nextFrom > to))
+            throw new DomainException(PricingErrorCode.NewVersionDateInvalid, "Ngày bắt đầu phiên bản mới phải sau ngày bắt đầu và nằm trong kỳ của bản trước.");
+        if (billedThrough is not null && nextFrom <= billedThrough)
+            throw new DomainException(PricingErrorCode.RetroactiveBilled, "Không được thay đổi giá trong kỳ đã lập bảng thanh toán.");
+    }
+
+    private async Task<HeaderRow> LockAndLoadAsync(Guid id, CancellationToken ct)
+    {
+        var initial = await LoadHeaderAsync(id, locked: false, ct);
+        await db.LockChainAsync(initial.Scope, initial.ScopeId, initial.ServiceType, ct);
+        await db.LockRowsAsync(initial.PreviousVersionId is { } prev ? [id, prev] : [id], ct);
+        return await LoadHeaderAsync(id, locked: true, ct);
+    }
+
+    private async Task<HeaderRow> LoadHeaderAsync(Guid id, bool locked, CancellationToken ct)
+    {
+        var sql = @"
+            SELECT id, code, scope, scope_id AS ScopeId, service_type AS ServiceType, name,
+                   list_version AS ListVersion, revision_number AS RevisionNumber, currency, status,
+                   valid_from AS ValidFrom, valid_to AS ValidTo, used_in_billing AS UsedInBilling,
+                   billed_through AS BilledThrough, previous_version_id AS PreviousVersionId,
+                   superseded_by_id AS SupersededById, source_addendum_id AS SourceAddendumId
+            FROM pricing.price_list
+            WHERE id = @id" + (locked ? " FOR UPDATE" : "");
+
+        return await db.QuerySingleOrDefaultAsync<HeaderRow>(sql, new { id }, ct)
+            ?? throw new DomainException(PricingErrorCode.NotFound, "Không tìm thấy bảng giá.");
+    }
+
+    private async Task UpdateParentAndStateAsync(
+        HeaderRow row,
+        LocalDate validTo,
+        Guid supersededById,
+        string targetStatus,
+        CancellationToken ct)
+    {
+        PriceListTransitions.Ensure(row.Status, targetStatus, row.SourceAddendumId is not null);
+        var before = await db.SnapshotAsync(row.Id, ct);
+        await db.ExecuteAsync(@"
+            UPDATE pricing.price_list
+            SET valid_to = @validTo,
+                superseded_by_id = @supersededById,
+                status = @targetStatus,
+                version = version + 1,
+                updated_at = now(),
+                updated_by = @actor
+            WHERE id = @id",
+            new { id = row.Id, validTo, supersededById, targetStatus, actor = users.Current().Id },
+            ct);
+        await db.RecordAuditAsync(row.Id, users.Current().Id, targetStatus, ct, beforeSnapshot: before);
+        await PublishStateEventAsync(row with { ValidTo = validTo, SupersededById = supersededById, Status = targetStatus }, targetStatus, null, ct);
+    }
+
+    private async Task<HeaderRow> TransitionStateAsync(
+        HeaderRow row,
+        string targetStatus,
+        CancellationToken ct,
+        string? comment = null)
+    {
+        PriceListTransitions.Ensure(row.Status, targetStatus, row.SourceAddendumId is not null);
+        if (row.SourceAddendumId is { } addendum)
+            comment ??= $"approvedVia=ADDENDUM; sourceAddendumId={addendum}";
+
+        var before = await db.SnapshotAsync(row.Id, ct);
+        await db.ExecuteAsync(@"
+            UPDATE pricing.price_list
+            SET status = @targetStatus,
+                version = version + 1,
+                updated_at = now(),
+                updated_by = @actor
+            WHERE id = @id",
+            new { id = row.Id, targetStatus, actor = users.Current().Id },
+            ct);
+
+        var auditAction = targetStatus == "DRAFT" ? "REVISION_REQUESTED" : targetStatus;
+        await db.RecordAuditAsync(row.Id, users.Current().Id, auditAction, ct, comment, before);
+        var updated = row with { Status = targetStatus };
+        await PublishStateEventAsync(updated, targetStatus, comment, ct);
+        return updated;
+    }
+
+    private async Task PublishStateEventAsync(HeaderRow p, string status, string? comment, CancellationToken ct)
+    {
+        IDomainEvent? evt = status switch
+        {
+            "EFFECTIVE" => new PriceListEffective(
+                metadata.Create(), p.Id, p.Code, p.Scope, p.ScopeId, p.ServiceType, p.ListVersion, p.ValidFrom, p.ValidTo, p.PreviousVersionId),
+            "SUPERSEDED" when p.SupersededById is { } next && p.ValidTo is { } end =>
+                new PriceListSuperseded(metadata.Create(), p.Id, next, end),
+            "EXPIRED" when p.ValidTo is { } end =>
+                new PriceListExpired(metadata.Create(), p.Id, end),
+            "REJECTED" =>
+                new PriceListRejected(metadata.Create(), p.Id, comment),
+            _ => null,
+        };
+
+        if (evt is not null)
+            await events.PublishAsync(evt, ct);
+    }
+}

@@ -204,4 +204,32 @@ public sealed class PricingResolverTests
             candidates,
             DefaultPriority)));
     }
+
+    [Fact]
+    public void StateMatrixIsEnforced_ForAll64StatusPairs()
+    {
+        var all = PriceListTransitions.Allowed.Keys.ToArray();
+        Assert.Equal(8, all.Length);
+
+        foreach (var from in all)
+        {
+            var allowedTargets = PriceListTransitions.Allowed[from];
+            foreach (var to in all)
+            {
+                if (allowedTargets.Contains(to))
+                {
+                    PriceListTransitions.Ensure(from, to);
+                }
+                else
+                {
+                    var ex = Assert.Throws<PortFlow.Shared.Domain.DomainException>(() => PriceListTransitions.Ensure(from, to));
+                    Assert.Equal("PRC_INVALID_TRANSITION", ex.Code.Code);
+                }
+            }
+        }
+
+        // Approved addendum shortcut allows DRAFT -> APPROVED or EFFECTIVE directly.
+        PriceListTransitions.Ensure("DRAFT", "APPROVED", approvedAddendum: true);
+        PriceListTransitions.Ensure("DRAFT", "EFFECTIVE", approvedAddendum: true);
+    }
 }

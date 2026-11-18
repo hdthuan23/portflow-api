@@ -1,4 +1,4 @@
-using System.Net;
+using System.Text.Json;
 
 using NodaTime;
 
@@ -7,17 +7,22 @@ using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Domain;
 using PortFlow.Pricing.Infrastructure;
 using PortFlow.Shared.Domain;
+using PortFlow.Shared.Events;
 using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Security;
 using PortFlow.Shared.Web;
+using PortFlow.Workflow.Api;
 
 namespace PortFlow.Pricing.Application;
 
 public sealed class PriceListService(
     PricingStore db,
     IServiceCatalogQuery catalog,
+    IWorkflowService workflow,
     ITransactionRunner tx,
     ICurrentUserProvider users,
+    DomainEventPublisher events,
+    EventMetadataFactory metadata,
     IClock clock)
 {
     private static readonly HashSet<string> ValidScopes = ["CONTRACT", "CUSTOMER", "SERVICE_GROUP", "GLOBAL"];
@@ -42,12 +47,22 @@ public sealed class PriceListService(
         Guid? PreviousVersionId,
         Guid? SupersededById,
         Guid? SourceAddendumId,
+        Guid? WorkflowInstanceId,
         Guid? OwnerDepartmentId,
         Guid? CreatedBy,
         string? Note,
         long Version,
         Instant CreatedAt,
         Instant? UpdatedAt);
+
+    private sealed record AuditHistoryRow(
+        Guid Id,
+        Instant At,
+        string ActorName,
+        string Action,
+        string? Comment,
+        string Snapshot,
+        string? BeforeSnapshot);
 
     public async Task<PageResponse<PriceListRow>> ListAsync(
         string? scope,
@@ -65,6 +80,7 @@ public sealed class PriceListService(
 
         var user = users.Current();
         var restrictedDept = GetRestrictedDepartment(user);
+        var manageStandard = HasManageStandard(user);
 
         var baseCte = latestOnly
             ? @"WITH source AS (
@@ -80,10 +96,12 @@ public sealed class PriceListService(
               AND (@serviceType::text IS NULL OR service_type = @serviceType)
               AND (@status::text IS NULL OR status = @status)
               AND (@validAt::date IS NULL OR (valid_from <= @validAt AND (valid_to IS NULL OR valid_to >= @validAt)))
-              AND (@restrictedDept::uuid IS NULL OR scope IN ('GLOBAL', 'SERVICE_GROUP')
-                   OR owner_department_id IS NULL OR owner_department_id = @restrictedDept)";
+              AND (@restrictedDept::uuid IS NULL
+                   OR owner_department_id IS NULL
+                   OR owner_department_id = @restrictedDept
+                   OR (scope IN ('GLOBAL', 'SERVICE_GROUP') AND (@manageStandard OR status IN ('APPROVED', 'EFFECTIVE', 'SUPERSEDED', 'EXPIRED'))))";
 
-        var args = new { scope, scopeId, serviceType, status, validAt, restrictedDept, limit = size, offset = page * size };
+        var args = new { scope, scopeId, serviceType, status, validAt, restrictedDept, manageStandard, limit = size, offset = page * size };
 
         var total = (await db.QueryAsync<long>($"{baseCte} SELECT count(*) FROM source {where}", args, ct)).Single();
         var items = await db.QueryAsync<PriceListRow>($@"
@@ -125,17 +143,28 @@ public sealed class PriceListService(
             await EnsureScopeTargetExistsAsync(scope.Scope, scope.ScopeId, scope.ServiceType, token);
 
             var lines = await ValidateLinesAsync(scope.Scope, scope.ServiceType, input.Lines ?? [], token);
+            await db.LockChainAsync(scope.Scope, scope.ScopeId, scope.ServiceType, token);
+
             var id = Guid.CreateVersion7();
             var seq = (await db.QueryAsync<long>("SELECT nextval('pricing.price_list_code_seq')", ct: token)).Single();
             var year = clock.GetCurrentInstant().InUtc().Year;
             var code = $"BG-{year}-{seq:D6}";
+
+            var listVersion = (await db.QueryAsync<int>(@"
+                SELECT COALESCE(max(list_version), 0) + 1
+                FROM pricing.price_list
+                WHERE scope = @Scope
+                  AND scope_key = COALESCE(@ScopeId, '00000000-0000-0000-0000-000000000000'::uuid)
+                  AND service_type = @ServiceType",
+                new { scope.Scope, scope.ScopeId, scope.ServiceType },
+                token)).Single();
 
             await db.ExecuteAsync(@"
                 INSERT INTO pricing.price_list(
                     id, code, scope, scope_id, service_type, name, list_version, revision_number,
                     currency, status, valid_from, valid_to, owner_department_id, note, created_by)
                 VALUES(
-                    @id, @code, @Scope, @ScopeId, @ServiceType, @Name, 1, 0,
+                    @id, @code, @Scope, @ScopeId, @ServiceType, @Name, @listVersion, 0,
                     @Currency, 'DRAFT', @ValidFrom, @ValidTo, @deptId, @Note, @actor)",
                 new
                 {
@@ -145,6 +174,7 @@ public sealed class PriceListService(
                     scope.ScopeId,
                     scope.ServiceType,
                     scope.Name,
+                    listVersion,
                     scope.Currency,
                     input.ValidFrom,
                     input.ValidTo,
@@ -155,6 +185,8 @@ public sealed class PriceListService(
                 token);
 
             await InsertLinesAsync(id, lines, token);
+            await db.RecordAuditAsync(id, user.Id, "CREATED", token);
+
             var created = await LoadHeaderAsync(id, locked: false, token);
             return await BuildDetailAsync(created, token);
         }, ct);
@@ -189,6 +221,13 @@ public sealed class PriceListService(
                 throw new DomainException(PricingErrorCode.ScopeInvalid, "Không được thay đổi phạm vi, đối tượng, nhóm dịch vụ hoặc tiền tệ của bảng giá.");
             }
 
+            if (existing.PreviousVersionId is { } previousId)
+            {
+                var parent = await LoadHeaderAsync(previousId, locked: true, token);
+                PricingApproval.ValidateNewVersionDates(parent.ValidFrom, parent.ValidTo, parent.BilledThrough, input.ValidFrom);
+            }
+
+            var before = await db.SnapshotAsync(id, token);
             await db.ExecuteAsync(@"
                 UPDATE pricing.price_list
                 SET name = @Name,
@@ -210,6 +249,7 @@ public sealed class PriceListService(
                 },
                 token);
 
+            await db.RecordAuditAsync(id, user.Id, "HEADER_UPDATED", token, beforeSnapshot: before);
             var updated = await LoadHeaderAsync(id, locked: false, token);
             return await BuildDetailAsync(updated, token);
         }, ct);
@@ -226,6 +266,7 @@ public sealed class PriceListService(
             EnsureCanEdit(existing, expectedVersion, user);
 
             var lines = await ValidateLinesAsync(existing.Scope, existing.ServiceType, inputs, token);
+            var before = await db.SnapshotAsync(id, token);
 
             await db.ExecuteAsync("DELETE FROM pricing.price_list_line WHERE price_list_id = @id", new { id }, token);
             await InsertLinesAsync(id, lines, token);
@@ -234,9 +275,143 @@ public sealed class PriceListService(
                 new { id, actor = user.Id },
                 token);
 
+            await db.RecordAuditAsync(id, user.Id, "LINES_REPLACED", token, beforeSnapshot: before);
             var updated = await LoadHeaderAsync(id, locked: false, token);
             return await BuildDetailAsync(updated, token);
         }, ct);
+
+    public Task<SubmitPriceListResult> SubmitAsync(Guid id, CancellationToken ct = default) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var user = users.Current();
+            var initial = await LoadHeaderAsync(id, locked: false, token);
+            await db.LockChainAsync(initial.Scope, initial.ScopeId, initial.ServiceType, token);
+
+            var existing = await LoadHeaderAsync(id, locked: true, token);
+            EnsureCanEdit(existing, expectedVersion: null, user);
+
+            var lines = await LoadLinesAsync(id, token);
+            if (lines.Count == 0)
+                throw new DomainException(PricingErrorCode.EmptyLines, "Cần ít nhất một dòng giá hợp lệ trước khi gửi duyệt.");
+
+            await ValidateLinesAsync(
+                existing.Scope,
+                existing.ServiceType,
+                lines.Select(l => new LineInput(l.ServiceCode, l.UnitPrice, l.Uom, l.MinQty, l.Note)).ToList(),
+                token);
+
+            PriceListHeaderRow? previous = null;
+            IReadOnlyList<PriceLineDto>? previousLines = null;
+            if (existing.PreviousVersionId is { } prevId)
+            {
+                previous = await LoadHeaderAsync(prevId, locked: true, token);
+                PricingApproval.ValidateNewVersionDates(previous.ValidFrom, previous.ValidTo, previous.BilledThrough, existing.ValidFrom);
+                previousLines = await LoadLinesAsync(prevId, token);
+            }
+
+            var overlap = await CheckOverlapInternalAsync(
+                existing.Scope,
+                existing.ScopeId,
+                existing.ServiceType,
+                existing.ValidFrom,
+                existing.ValidTo,
+                excludeId: id,
+                previousId: previous?.Id,
+                token);
+            if (!overlap.Ok)
+                throw new DomainException(PricingErrorCode.Overlap, $"Trùng thời gian hiệu lực với: {string.Join(", ", overlap.Conflicts)}.");
+
+            PriceListTransitions.Ensure(existing.Status, "SUBMITTED");
+
+            var maxDelta = ComputeMaxDecreasePct(lines, previousLines);
+            var vars = new Dictionary<string, object?>
+            {
+                ["scope"] = existing.Scope,
+                ["serviceType"] = existing.ServiceType,
+                ["maxDeltaPct"] = maxDelta,
+                ["amount"] = lines.Sum(l => l.UnitPrice),
+            };
+
+            var before = await db.SnapshotAsync(id, token);
+            await db.ExecuteAsync(@"
+                UPDATE pricing.price_list
+                SET status = 'SUBMITTED',
+                    version = version + 1,
+                    updated_at = now(),
+                    updated_by = @actor
+                WHERE id = @id",
+                new { id, actor = user.Id },
+                token);
+            await db.RecordAuditAsync(id, user.Id, "SUBMITTED", token, beforeSnapshot: before);
+
+            var progress = await workflow.ProgressOfAsync("PRICE_LIST", id, token);
+            var started = progress?.Status == "REVISION_REQUESTED"
+                ? await workflow.ResubmitAsync("PRICE_LIST", id, user.Id, vars, token)
+                : await workflow.StartAsync(new StartWorkflowCommand("PRICE_LIST", id, user.Id, vars), token);
+
+            // Callbacks can immediately approve a conditional workflow; only update workflow_instance_id without clobbering status.
+            await db.ExecuteAsync(
+                "UPDATE pricing.price_list SET workflow_instance_id = @instanceId WHERE id = @id",
+                new { id, instanceId = started.InstanceId },
+                token);
+
+            var after = await LoadHeaderAsync(id, locked: false, token);
+            await events.PublishAsync(
+                new PriceListSubmitted(
+                    metadata.Create(),
+                    existing.Id,
+                    existing.Code,
+                    existing.Scope,
+                    existing.ScopeId,
+                    existing.ServiceType,
+                    existing.ListVersion,
+                    user.Id),
+                token);
+
+            return new SubmitPriceListResult(
+                id,
+                after.Status,
+                started.InstanceId,
+                started.CurrentStepOrder,
+                started.CurrentStepName,
+                started.AssigneeIds);
+        }, ct);
+
+    public Task<PriceListDetail> ReviseAsync(Guid id, CancellationToken ct = default) =>
+        TransitionAsync(id, action: "revise", reason: null, ct);
+
+    public Task<PriceListDetail> CancelAsync(Guid id, string? reason = null, CancellationToken ct = default) =>
+        TransitionAsync(id, action: "cancel", reason: reason, ct);
+
+    public async Task<IReadOnlyList<PriceAuditDto>> HistoryAsync(Guid id, CancellationToken ct = default)
+    {
+        var row = await LoadHeaderAsync(id, locked: false, ct);
+        EnsureCanRead(row);
+
+        var rows = await db.QueryAsync<AuditHistoryRow>(@"
+            SELECT h.id,
+                   h.occurred_at AS At,
+                   h.actor_name AS ActorName,
+                   h.action,
+                   h.comment,
+                   h.snapshot::text AS Snapshot,
+                   h.before_snapshot::text AS BeforeSnapshot
+            FROM pricing.price_list_history h
+            WHERE h.price_list_id = @id
+            ORDER BY h.occurred_at DESC, h.id DESC
+            LIMIT 200",
+            new { id },
+            ct);
+
+        return rows.Select(r => new PriceAuditDto(
+            r.Id,
+            r.At,
+            r.ActorName,
+            r.Action,
+            r.Comment,
+            JsonSerializer.Deserialize<JsonElement>(r.Snapshot),
+            r.BeforeSnapshot is null ? null : JsonSerializer.Deserialize<JsonElement>(r.BeforeSnapshot))).ToList();
+    }
 
     public async Task<OverlapResult> OverlapCheckAsync(
         string scope,
@@ -252,6 +427,78 @@ public sealed class PriceListService(
         if (validTo is not null && validFrom > validTo)
             throw new DomainException(PricingErrorCode.InvalidRange, "Ngày bắt đầu hiệu lực không được lớn hơn ngày kết thúc.");
 
+        Guid? previousId = null;
+        if (excludeId is { } id)
+        {
+            var existing = await LoadHeaderAsync(id, locked: false, ct);
+            EnsureCanRead(existing);
+            if (existing.Scope != scope || existing.ScopeId != (scope == "GLOBAL" ? null : scopeId) || existing.ServiceType != (scope == "GLOBAL" ? "*" : serviceType))
+                throw new DomainException(PricingErrorCode.ScopeInvalid, "Phạm vi kiểm tra không khớp bảng giá.");
+            previousId = existing.PreviousVersionId;
+        }
+
+        return await CheckOverlapInternalAsync(scope, scopeId, serviceType, validFrom, validTo, excludeId, previousId, ct);
+    }
+
+    private Task<PriceListDetail> TransitionAsync(Guid id, string action, string? reason, CancellationToken ct) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var user = users.Current();
+            var existing = await LoadHeaderAsync(id, locked: true, token);
+            EnsureDepartmentAndScopePermission(existing, user);
+
+            if (existing.UsedInBilling)
+                throw new DomainException(PricingErrorCode.UsedInBilling, "Bảng giá đã dùng lập bảng thanh toán, không thể chỉnh sửa hoặc hủy.");
+
+            string nextStatus;
+            int nextRevision = existing.RevisionNumber;
+            string auditAction;
+
+            if (action == "revise" && existing.Status == "REJECTED")
+            {
+                PriceListTransitions.Ensure(existing.Status, "DRAFT");
+                nextStatus = "DRAFT";
+                nextRevision = existing.RevisionNumber + 1;
+                auditAction = "REVISED";
+            }
+            else if (action == "cancel" && existing.Status == "DRAFT" && existing.WorkflowInstanceId is null && existing.RevisionNumber == 0)
+            {
+                PriceListTransitions.Ensure(existing.Status, "CANCELLED");
+                nextStatus = "CANCELLED";
+                auditAction = "CANCELLED";
+            }
+            else
+            {
+                throw new DomainException(PricingErrorCode.InvalidTransition, "Không thể thực hiện thao tác ở trạng thái hiện tại.");
+            }
+
+            var before = await db.SnapshotAsync(id, token);
+            await db.ExecuteAsync(@"
+                UPDATE pricing.price_list
+                SET status = @nextStatus,
+                    revision_number = @nextRevision,
+                    version = version + 1,
+                    updated_at = now(),
+                    updated_by = @actor
+                WHERE id = @id",
+                new { id, nextStatus, nextRevision, actor = user.Id },
+                token);
+
+            await db.RecordAuditAsync(id, user.Id, auditAction, token, comment: reason?.Trim(), beforeSnapshot: before);
+            var updated = await LoadHeaderAsync(id, locked: false, token);
+            return await BuildDetailAsync(updated, token);
+        }, ct);
+
+    private async Task<OverlapResult> CheckOverlapInternalAsync(
+        string scope,
+        Guid? scopeId,
+        string serviceType,
+        LocalDate validFrom,
+        LocalDate? validTo,
+        Guid? excludeId,
+        Guid? previousId,
+        CancellationToken ct)
+    {
         var normalizedScopeId = scope == "GLOBAL" ? (Guid?)null : scopeId;
         var normalizedType = scope == "GLOBAL" ? "*" : serviceType;
 
@@ -263,12 +510,34 @@ public sealed class PriceListService(
               AND service_type = @normalizedType
               AND status IN ('APPROVED', 'EFFECTIVE', 'SUPERSEDED', 'EXPIRED')
               AND (@excludeId::uuid IS NULL OR id <> @excludeId)
+              AND (@previousId::uuid IS NULL OR id <> @previousId)
               AND daterange(valid_from, valid_to, '[]') && daterange(@validFrom, @validTo, '[]')
-            ORDER BY valid_from",
-            new { scope, normalizedScopeId, normalizedType, validFrom, validTo, excludeId },
+            ORDER BY valid_from, code",
+            new { scope, normalizedScopeId, normalizedType, validFrom, validTo, excludeId, previousId },
             ct);
 
         return new OverlapResult(conflicts.Count == 0, conflicts);
+    }
+
+    private static decimal ComputeMaxDecreasePct(
+        IReadOnlyList<PriceLineDto> current,
+        IReadOnlyList<PriceLineDto>? previous)
+    {
+        if (previous is null || previous.Count == 0)
+            return 0m;
+
+        var oldPrices = previous.ToDictionary(l => l.ServiceCode, l => l.UnitPrice, StringComparer.Ordinal);
+        var max = 0m;
+        foreach (var line in current)
+        {
+            if (oldPrices.TryGetValue(line.ServiceCode, out var oldPrice) && oldPrice > 0m)
+            {
+                var delta = decimal.Round((oldPrice - line.UnitPrice) * 100m / oldPrice, 2);
+                if (delta > max)
+                    max = delta;
+            }
+        }
+        return max;
     }
 
     private async Task<PriceListHeaderRow> LoadHeaderAsync(Guid id, bool locked, CancellationToken ct)
@@ -279,8 +548,8 @@ public sealed class PriceListService(
                    valid_from AS ValidFrom, valid_to AS ValidTo, used_in_billing AS UsedInBilling,
                    billed_through AS BilledThrough, previous_version_id AS PreviousVersionId,
                    superseded_by_id AS SupersededById, source_addendum_id AS SourceAddendumId,
-                   owner_department_id AS OwnerDepartmentId, created_by AS CreatedBy, note, version,
-                   created_at AS CreatedAt, updated_at AS UpdatedAt
+                   workflow_instance_id AS WorkflowInstanceId, owner_department_id AS OwnerDepartmentId,
+                   created_by AS CreatedBy, note, version, created_at AS CreatedAt, updated_at AS UpdatedAt
             FROM pricing.price_list
             WHERE id = @id" + (locked ? " FOR UPDATE" : "");
 
@@ -288,11 +557,10 @@ public sealed class PriceListService(
             ?? throw new DomainException(PricingErrorCode.NotFound, "Không tìm thấy bảng giá.");
     }
 
-    private async Task<PriceListDetail> BuildDetailAsync(PriceListHeaderRow row, CancellationToken ct)
-    {
-        var lines = await db.QueryAsync<PriceLineDto>(@"
+    private Task<List<PriceLineDto>> LoadLinesAsync(Guid priceListId, CancellationToken ct) =>
+        db.QueryAsync<PriceLineDto>(@"
             SELECT l.service_code AS ServiceCode,
-                   s.name AS ServiceName,
+                   coalesce(l.service_name_snapshot, s.name) AS ServiceName,
                    l.unit_price AS UnitPrice,
                    l.uom,
                    l.min_qty AS MinQty,
@@ -301,8 +569,14 @@ public sealed class PriceListService(
             LEFT JOIN pricing.service s ON s.code = l.service_code
             WHERE l.price_list_id = @id
             ORDER BY l.service_code",
-            new { row.Id },
+            new { id = priceListId },
             ct);
+
+    private async Task<PriceListDetail> BuildDetailAsync(PriceListHeaderRow row, CancellationToken ct)
+    {
+        var lines = await LoadLinesAsync(row.Id, ct);
+        var wf = await workflow.ProgressOfAsync("PRICE_LIST", row.Id, ct);
+        var allowed = await ComputeAllowedActionsAsync(row, users.Current(), ct);
 
         return new PriceListDetail(
             row.Id,
@@ -328,8 +602,8 @@ public sealed class PriceListService(
             row.CreatedAt,
             row.UpdatedAt,
             lines,
-            Workflow: null,
-            ComputeAllowedActions(row, users.Current()));
+            wf,
+            allowed);
     }
 
     private async Task EnsureScopeTargetExistsAsync(string scope, Guid? scopeId, string serviceType, CancellationToken ct)
@@ -373,7 +647,7 @@ public sealed class PriceListService(
         if (!ValidScopes.Contains(scope))
             throw new DomainException(PricingErrorCode.ScopeInvalid, "Phạm vi bảng giá không hợp lệ.");
 
-        if (StandardScopes.Contains(scope) && !user.Permissions.Contains("Pricing.ManageStandard") && !user.Roles.Contains("ADMIN"))
+        if (StandardScopes.Contains(scope) && !HasManageStandard(user))
             throw new DomainException(SysErrorCode.SYS_FORBIDDEN, "Bạn không có quyền quản lý bảng giá chuẩn (GLOBAL/SERVICE_GROUP).");
 
         var serviceType = rawServiceType?.Trim() ?? "";
@@ -396,7 +670,7 @@ public sealed class PriceListService(
         if (!ValidCurrencies.Contains(currency))
             throw new DomainException(SysErrorCode.SYS_VALIDATION, "Tiền tệ chỉ hỗ trợ VND hoặc USD.");
 
-        if (validTo is not null && validFrom > validTo)
+        if (validFrom == default || (validTo is not null && validFrom > validTo))
             throw new DomainException(PricingErrorCode.InvalidRange, "Ngày bắt đầu hiệu lực không được lớn hơn ngày kết thúc.");
 
         return new ValidatedHeader(scope, scopeId, serviceType, name, currency);
@@ -408,6 +682,9 @@ public sealed class PriceListService(
         IReadOnlyList<LineInput> inputs,
         CancellationToken ct)
     {
+        if (inputs.Count > 1000)
+            throw new DomainException(SysErrorCode.SYS_VALIDATION, "Bảng giá tối đa 1000 dòng dịch vụ.");
+
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var normalized = new List<LineInput>(inputs.Count);
 
@@ -418,8 +695,12 @@ public sealed class PriceListService(
                 throw new DomainException(SysErrorCode.SYS_VALIDATION, "Mã dịch vụ trên dòng bảng giá không được trống.");
             if (!seen.Add(code))
                 throw new DomainException(PricingErrorCode.DuplicateLine, $"Dịch vụ '{code}' bị lặp trong bảng giá.");
-            if (line.UnitPrice < 0 || line.MinQty < 0)
-                throw new DomainException(SysErrorCode.SYS_VALIDATION, "Đơn giá và sản lượng tối thiểu không được âm.");
+            if (line.UnitPrice < 0 || line.UnitPrice > 9999999999999999.99m || decimal.Round(line.UnitPrice, 2) != line.UnitPrice
+                || line.MinQty < 0 || line.MinQty > 999999999999999.999m || decimal.Round(line.MinQty, 3) != line.MinQty
+                || line.Note?.Length > 1000)
+            {
+                throw new DomainException(SysErrorCode.SYS_VALIDATION, "Đơn giá và sản lượng tối thiểu không được âm; tối đa 2/3 chữ số lẻ.");
+            }
 
             normalized.Add(line with { ServiceCode = code, Uom = line.Uom?.Trim(), Note = line.Note?.Trim() });
         }
@@ -427,15 +708,31 @@ public sealed class PriceListService(
         if (normalized.Count == 0)
             return normalized;
 
+        // Share-lock referenced catalog services so UoM cannot change mid-transaction.
+        await db.QueryAsync<Guid>(
+            "SELECT id FROM pricing.service WHERE code = ANY(@codes) ORDER BY id FOR SHARE",
+            new { codes = seen.ToArray() },
+            ct);
+
         var catalogItems = await catalog.ByCodesAsync(seen, ct);
         foreach (var line in normalized)
         {
-            if (!catalogItems.TryGetValue(line.ServiceCode!, out var svc) || !svc.Active)
-                throw new DomainException(PricingErrorCode.ServiceInactive, $"Dịch vụ '{line.ServiceCode}' không tồn tại hoặc đã ngưng sử dụng.");
-            if (!string.Equals(line.Uom, svc.Uom, StringComparison.Ordinal))
-                throw new DomainException(PricingErrorCode.LineUomMismatch, $"Đơn vị tính của '{line.ServiceCode}' phải là '{svc.Uom}'.");
-            if (scope != "GLOBAL" && !string.Equals(svc.GroupCode, serviceType, StringComparison.Ordinal))
-                throw new DomainException(PricingErrorCode.ServiceNotInGroup, $"Dịch vụ '{line.ServiceCode}' không thuộc nhóm '{serviceType}'.");
+            var hasSvc = catalogItems.TryGetValue(line.ServiceCode!, out var svc);
+            PricingErrorCode? lineErr = !hasSvc || !svc!.Active
+                ? PricingErrorCode.ServiceInactive
+                : !string.Equals(line.Uom, svc.Uom, StringComparison.Ordinal)
+                    ? PricingErrorCode.LineUomMismatch
+                    : scope != "GLOBAL" && !string.Equals(svc.GroupCode, serviceType, StringComparison.Ordinal)
+                        ? PricingErrorCode.ServiceNotInGroup
+                        : null;
+
+            if (lineErr is not null)
+            {
+                throw new DomainException(
+                    lineErr,
+                    $"Dịch vụ '{line.ServiceCode}' không hợp lệ: kiểm tra trạng thái hoạt động, nhóm dịch vụ và đơn vị tính.",
+                    new Dictionary<string, object?> { ["serviceCode"] = line.ServiceCode });
+            }
         }
 
         return normalized;
@@ -446,8 +743,11 @@ public sealed class PriceListService(
         foreach (var line in lines)
         {
             await db.ExecuteAsync(@"
-                INSERT INTO pricing.price_list_line(id, price_list_id, service_code, unit_price, uom, min_qty, note)
-                VALUES(@id, @priceListId, @ServiceCode, @UnitPrice, @Uom, @MinQty, @Note)",
+                INSERT INTO pricing.price_list_line(
+                    id, price_list_id, service_code, unit_price, uom, min_qty, note, service_name_snapshot)
+                VALUES(
+                    @id, @priceListId, @ServiceCode, @UnitPrice, @Uom, @MinQty, @Note,
+                    (SELECT name FROM pricing.service WHERE code = @ServiceCode))",
                 new
                 {
                     id = Guid.CreateVersion7(),
@@ -464,7 +764,14 @@ public sealed class PriceListService(
 
     private void EnsureCanRead(PriceListHeaderRow row)
     {
-        var restrictedDept = GetRestrictedDepartment(users.Current());
+        var user = users.Current();
+        if (StandardScopes.Contains(row.Scope))
+        {
+            if (row.Status is "APPROVED" or "EFFECTIVE" or "SUPERSEDED" or "EXPIRED" || HasManageStandard(user))
+                return;
+        }
+
+        var restrictedDept = GetRestrictedDepartment(user);
         if (restrictedDept is not null
             && !StandardScopes.Contains(row.Scope)
             && row.OwnerDepartmentId is not null
@@ -474,36 +781,57 @@ public sealed class PriceListService(
         }
     }
 
-    private static void EnsureCanEdit(PriceListHeaderRow row, long expectedVersion, ICurrentUser user)
+    private static void EnsureDepartmentAndScopePermission(PriceListHeaderRow row, ICurrentUser user)
     {
+        if (StandardScopes.Contains(row.Scope))
+        {
+            if (!HasManageStandard(user))
+                throw new DomainException(SysErrorCode.SYS_FORBIDDEN, "Bạn không có quyền quản lý bảng giá chuẩn (GLOBAL/SERVICE_GROUP).");
+            return;
+        }
+
+        var restrictedDept = GetRestrictedDepartment(user);
+        if (restrictedDept is not null
+            && row.OwnerDepartmentId is not null
+            && row.OwnerDepartmentId != restrictedDept)
+        {
+            throw new DomainException(SysErrorCode.SYS_FORBIDDEN, "Chỉ nhân viên cùng phòng ban mới được thao tác bảng giá này.");
+        }
+    }
+
+    private static void EnsureCanEdit(PriceListHeaderRow row, long? expectedVersion, ICurrentUser user)
+    {
+        EnsureDepartmentAndScopePermission(row, user);
+
         if (row.UsedInBilling)
             throw new DomainException(PricingErrorCode.UsedInBilling, "Bảng giá đã dùng lập bảng thanh toán, không được chỉnh sửa.");
         if (row.Status != "DRAFT")
             throw new DomainException(PricingErrorCode.NotEditable, "Chỉ được chỉnh sửa bảng giá ở trạng thái DRAFT.");
 
-        var restrictedDept = GetRestrictedDepartment(user);
-        if (restrictedDept is not null
-            && !StandardScopes.Contains(row.Scope)
-            && row.OwnerDepartmentId is not null
-            && row.OwnerDepartmentId != restrictedDept)
-        {
-            throw new DomainException(SysErrorCode.SYS_FORBIDDEN, "Chỉ nhân viên cùng phòng ban mới được sửa bảng giá này.");
-        }
-
-        if (row.Version != expectedVersion)
+        if (expectedVersion is { } expected && row.Version != expected)
             throw new DomainException(SysErrorCode.SYS_CONCURRENT_MODIFICATION, "Bảng giá đã bị thay đổi bởi người khác, vui lòng tải lại.");
     }
 
+    private static bool HasManageStandard(ICurrentUser user) =>
+        user.Permissions.Contains(Permission.PRICING_MANAGE_STANDARD) || user.Roles.Contains("ADMIN");
+
     private static Guid? GetRestrictedDepartment(ICurrentUser user)
     {
-        if (user.IsSystem || user.Roles.Contains("ADMIN") || user.Roles.Contains("DIRECTOR") || user.Roles.Contains("ACCOUNTANT"))
+        if (user.IsSystem || user.Roles.Contains("ADMIN") || user.Roles.Contains("DIRECTOR") || user.Roles.Contains("ACCOUNTANT") || user.Roles.Contains("CHIEF_ACCOUNTANT") || user.Roles.Contains("LEGAL"))
             return null;
         return user.DepartmentId;
     }
 
-    private static IReadOnlyList<string> ComputeAllowedActions(PriceListHeaderRow row, ICurrentUser user)
+    private async Task<IReadOnlyList<string>> ComputeAllowedActionsAsync(PriceListHeaderRow row, ICurrentUser user, CancellationToken ct)
     {
         var actions = new List<string>();
+        var editableOwner = StandardScopes.Contains(row.Scope)
+            ? HasManageStandard(user)
+            : (GetRestrictedDepartment(user) is not { } dept || row.OwnerDepartmentId is null || row.OwnerDepartmentId == dept);
+
+        if (!editableOwner)
+            return actions;
+
         var canCreate = user.Permissions.Contains(Permission.PRICE_LIST_CREATE);
         var canSubmit = user.Permissions.Contains(Permission.PRICE_LIST_SUBMIT);
 
@@ -512,7 +840,9 @@ public sealed class PriceListService(
             if (canCreate)
             {
                 actions.Add("UPDATE");
-                if (row.PreviousVersionId is null)
+                if (row.WorkflowInstanceId is null && row.RevisionNumber == 0 && row.PreviousVersionId is null)
+                    actions.Add("CANCEL");
+                else if (row.WorkflowInstanceId is null && row.RevisionNumber == 0)
                     actions.Add("CANCEL");
             }
             if (canSubmit)
@@ -522,9 +852,21 @@ public sealed class PriceListService(
         {
             actions.Add("REVISE");
         }
-        else if (row.Status is "APPROVED" or "EFFECTIVE" && canCreate)
+        else if (row.Status is "APPROVED" or "EFFECTIVE" && row.SupersededById is null && canCreate)
         {
-            actions.Add("NEW_VERSION");
+            var hasNewerActive = await db.QuerySingleOrDefaultAsync<int?>(@"
+                SELECT 1
+                FROM pricing.price_list
+                WHERE scope = @Scope
+                  AND scope_key = COALESCE(@ScopeId, '00000000-0000-0000-0000-000000000000'::uuid)
+                  AND service_type = @ServiceType
+                  AND list_version > @ListVersion
+                  AND status <> 'CANCELLED'
+                LIMIT 1",
+                new { row.Scope, row.ScopeId, row.ServiceType, row.ListVersion },
+                ct);
+            if (hasNewerActive is null)
+                actions.Add("NEW_VERSION");
         }
 
         return actions;
