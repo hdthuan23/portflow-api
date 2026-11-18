@@ -11,6 +11,7 @@ using PortFlow.Shared.Domain;
 using PortFlow.Shared.Events;
 using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Security;
+using PortFlow.Shared.Time;
 using PortFlow.Shared.Web;
 using PortFlow.Workflow.Api;
 
@@ -25,7 +26,7 @@ public sealed class PriceListService(
     ICurrentUserProvider users,
     DomainEventPublisher events,
     EventMetadataFactory metadata,
-    IClock clock) : IPriceListReadApi
+    IBusinessClock clock) : IPriceListReadApi
 {
     private static readonly HashSet<string> ValidScopes = ["CONTRACT", "CUSTOMER", "SERVICE_GROUP", "GLOBAL"];
     private static readonly HashSet<string> ValidCurrencies = ["VND", "USD"];
@@ -149,7 +150,7 @@ public sealed class PriceListService(
 
             var id = Guid.CreateVersion7();
             var seq = (await db.QueryAsync<long>("SELECT nextval('pricing.price_list_code_seq')", ct: token)).Single();
-            var year = clock.GetCurrentInstant().InUtc().Year;
+            var year = clock.Today().Year;
             var code = $"BG-{year}-{seq:D6}";
 
             var listVersion = (await db.QueryAsync<int>(@"
@@ -408,7 +409,7 @@ public sealed class PriceListService(
             var nextListVersion = chain.Max(v => v.ListVersion) + 1;
             var nextId = Guid.CreateVersion7();
             var seq = (await db.QueryAsync<long>("SELECT nextval('pricing.price_list_code_seq')", ct: token)).Single();
-            var year = clock.GetCurrentInstant().InUtc().Year;
+            var year = clock.Today().Year;
             var code = $"BG-{year}-{seq:D6}";
 
             await db.ExecuteAsync(@"
@@ -478,7 +479,7 @@ public sealed class PriceListService(
     {
         var id = Guid.CreateVersion7();
         var seq = (await db.QueryAsync<long>("SELECT nextval('pricing.price_list_code_seq')", ct: ct)).Single();
-        var year = clock.GetCurrentInstant().InUtc().Year;
+        var year = clock.Today().Year;
         var code = $"BG-{year}-{seq:D6}";
         var actor = users.Current().Id;
 
@@ -637,7 +638,11 @@ public sealed class PriceListService(
         var pageSize = Math.Clamp(limit, 1, 500);
         var take = pageSize + 1;
 
-        var rows = await db.QueryAsync<ExpiringPriceListItem>(@"
+        var cursorFilter = cursor is null
+            ? string.Empty
+            : "AND (valid_to, id) > (@cursorValidTo, @cursorId)";
+
+        var rows = await db.QueryAsync<ExpiringPriceListItem>($@"
             SELECT id AS Id,
                    code AS Code,
                    name AS Name,
@@ -651,17 +656,12 @@ public sealed class PriceListService(
               AND valid_to IS NOT NULL
               AND valid_to >= @fromDate
               AND valid_to <= @toDate
-              AND (@cursorValidTo IS NULL OR (valid_to, id) > (@cursorValidTo, @cursorId))
+              {cursorFilter}
             ORDER BY valid_to ASC, id ASC
             LIMIT @take",
-            new
-            {
-                fromDate,
-                toDate,
-                cursorValidTo = cursor?.ValidTo,
-                cursorId = cursor?.Id,
-                take,
-            },
+            cursor is null
+                ? new { fromDate, toDate, take }
+                : new { fromDate, toDate, cursorValidTo = cursor.ValidTo, cursorId = cursor.Id, take },
             ct);
 
         return BuildExpiringPage(rows, pageSize);
