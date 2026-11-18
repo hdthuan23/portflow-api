@@ -26,6 +26,12 @@ public sealed class PricingResolverService(
         LocalDate? ValidTo,
         bool UsedInBilling,
         LocalDate? BilledThrough);
+    private sealed record ContractWindow(
+        Guid Id,
+        Guid CustomerId,
+        LocalDate EffectiveFrom,
+        LocalDate EffectiveTo);
+
     private sealed record CandidateHeaderRow(
         Guid Id,
         string Scope,
@@ -63,6 +69,25 @@ public sealed class PricingResolverService(
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+        var contract = await LookupContractWindowAsync(contractId, to, ct);
+        if (contract is not null)
+        {
+            if (from < contract.EffectiveFrom || to > contract.EffectiveTo)
+                throw new DomainException(PricingErrorCode.InvalidRange, "Kỳ xem giá phải nằm trong hiệu lực hợp đồng.");
+
+            if (distinctCodes.Count == 0)
+            {
+                distinctCodes = await db.QueryAsync<string>(@"
+                    SELECT service_code
+                    FROM contract.contract_service
+                    WHERE contract_id = @contractId
+                      AND (valid_from IS NULL OR valid_from <= @to)
+                    ORDER BY service_code",
+                    new { contractId, to },
+                    ct);
+            }
+        }
+
         if (distinctCodes.Count == 0)
             return new Resolution([], []);
         if (distinctCodes.Count > 100)
@@ -77,7 +102,7 @@ public sealed class PricingResolverService(
 
         var serviceGroups = distinctCodes.ToDictionary(c => c, c => catalogItems[c].GroupCode);
         var groupCodes = serviceGroups.Values.Distinct().ToArray();
-        var customerId = await LookupCustomerIdAsync(contractId, ct);
+        var customerId = contract?.CustomerId;
         var candidates = await LoadCandidatesAsync(contractId, customerId, groupCodes, from, to, ct);
 
         var request = new ResolveRequest(contractId, customerId, serviceGroups, from, to, candidates, options.Priority);
@@ -145,19 +170,37 @@ public sealed class PricingResolverService(
             }
         }, ct);
 
-    private async Task<Guid?> LookupCustomerIdAsync(Guid contractId, CancellationToken ct)
+    private async Task<ContractWindow?> LookupContractWindowAsync(Guid contractId, LocalDate atDate, CancellationToken ct)
     {
-        // Safe lookup: returns null if contract table/row does not exist yet on base branch.
         var tableExists = await db.QuerySingleOrDefaultAsync<string?>(
             "SELECT to_regclass('contract.contract')::text",
             ct: ct);
         if (tableExists is null)
             return null;
 
-        return await db.QuerySingleOrDefaultAsync<Guid?>(
-            "SELECT customer_id FROM contract.contract WHERE id = @contractId",
+        var contract = await db.QuerySingleOrDefaultAsync<ContractWindow>(@"
+            SELECT id,
+                   customer_id AS CustomerId,
+                   effective_from AS EffectiveFrom,
+                   effective_to AS EffectiveTo
+            FROM contract.contract
+            WHERE id = @contractId",
             new { contractId },
             ct);
+        if (contract is null)
+            return null;
+
+        var termEnd = await db.QuerySingleOrDefaultAsync<LocalDate?>(@"
+            SELECT effective_to
+            FROM contract.contract_terms
+            WHERE contract_id = @contractId
+              AND valid_from <= @atDate
+            ORDER BY valid_from DESC, created_at DESC, id DESC
+            LIMIT 1",
+            new { contractId, atDate },
+            ct);
+
+        return termEnd is { } end ? contract with { EffectiveTo = end } : contract;
     }
 
     private async Task<List<PriceListSnapshot>> LoadCandidatesAsync(
