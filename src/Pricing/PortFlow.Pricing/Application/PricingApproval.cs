@@ -22,7 +22,8 @@ public sealed class PricingApproval(
     IBusinessClock clock,
     ICurrentUserProvider users,
     DomainEventPublisher events,
-    EventMetadataFactory metadata) : IApprovableDocumentHandler
+    EventMetadataFactory metadata,
+    PricingOptions options) : IApprovableDocumentHandler
 {
     public string DocumentType => "PRICE_LIST";
 
@@ -85,6 +86,44 @@ public sealed class PricingApproval(
     internal async Task ApproveInternalAsync(HeaderRow p, CancellationToken token)
     {
         var today = clock.Today();
+
+        var serviceCodes = (await db.QueryAsync<string>(
+            "SELECT service_code FROM pricing.price_list_line WHERE price_list_id = @id",
+            new { id = p.Id },
+            token)).ToArray();
+
+        if (serviceCodes.Length > 0)
+        {
+            var billed = (await db.QueryAsync<bool>(@"
+                SELECT EXISTS(
+                    SELECT 1
+                    FROM pricing.price_usage u
+                    JOIN pricing.price_usage_segment s ON s.usage_id = u.id
+                    WHERE s.service_code = ANY(@codes)
+                      AND s.valid_to >= @ValidFrom
+                      AND (@ValidTo::date IS NULL OR s.valid_from <= @ValidTo)
+                      AND (
+                            @Scope = 'GLOBAL'
+                         OR @Scope = 'SERVICE_GROUP'
+                         OR (@Scope = 'CONTRACT' AND u.contract_id = @ScopeId)
+                         OR (@Scope = 'CUSTOMER' AND u.customer_id = @ScopeId)
+                      )
+                      AND array_position(@priority::text[], s.scope) >= array_position(@priority::text[], @Scope)
+                )",
+                new
+                {
+                    p.Scope,
+                    p.ScopeId,
+                    p.ValidFrom,
+                    p.ValidTo,
+                    codes = serviceCodes,
+                    priority = options.Priority.ToArray(),
+                },
+                token)).Single();
+
+            if (billed)
+                throw new DomainException(PricingErrorCode.RetroactiveBilled, "Khoảng giá này đã được dùng lập bảng thanh toán; cần hồ sơ điều chỉnh.");
+        }
 
         if (p.PreviousVersionId is { } previousId)
         {

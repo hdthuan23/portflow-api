@@ -30,6 +30,12 @@ public sealed record PricingErrorCode(string Code, HttpStatusCode Status, string
     public static readonly PricingErrorCode RetroactiveBilled =
         new("PRC_RETROACTIVE_BILLED", HttpStatusCode.Conflict, "Không được thay đổi giá trong kỳ đã dùng lập bảng thanh toán.");
 
+    public static readonly PricingErrorCode NoPrice =
+        new("PRC_NO_PRICE", HttpStatusCode.UnprocessableEntity, "Thiếu đơn giá trong kỳ thanh toán.");
+
+    public static readonly PricingErrorCode UsageConflict =
+        new("PRC_USAGE_CONFLICT", HttpStatusCode.Conflict, "Mã chứng từ thanh toán đã được ghi nhận với kỳ hoặc dịch vụ khác.");
+
     public static readonly PricingErrorCode Overlap =
         new("PRC_OVERLAP", HttpStatusCode.Conflict, "Khoảng thời gian hiệu lực bị chồng lấn với bảng giá khác.");
 

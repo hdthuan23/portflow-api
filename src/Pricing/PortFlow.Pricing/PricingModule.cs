@@ -28,8 +28,12 @@ public static class PricingModule
         services.AddScoped<PricingResolverService>();
         services.AddScoped<PricingApproval>();
         services.AddScoped<PricingNotifications>();
+        services.AddScoped<PricingSnapshotService>();
         services.AddScoped<IServiceCatalogQuery>(sp => sp.GetRequiredService<CatalogService>());
+        services.AddScoped<IServiceReferenceRegistry>(sp => sp.GetRequiredService<CatalogService>());
         services.AddScoped<IPricingResolver>(sp => sp.GetRequiredService<PricingResolverService>());
+        services.AddScoped<IPriceListReadApi>(sp => sp.GetRequiredService<PriceListService>());
+        services.AddScoped<IPricingSnapshotService>(sp => sp.GetRequiredService<PricingSnapshotService>());
         services.AddScoped<IApprovableDocumentHandler>(sp => sp.GetRequiredService<PricingApproval>());
         services.AddScoped<IScopeResolver, PricingScopeResolver>();
         services.AddDomainEventListener<IPriceListEvent, PricingNotifications>();

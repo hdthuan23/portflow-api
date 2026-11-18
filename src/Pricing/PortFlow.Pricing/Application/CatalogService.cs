@@ -12,7 +12,7 @@ namespace PortFlow.Pricing.Application;
 public sealed class CatalogService(
     PricingStore db,
     ITransactionRunner tx,
-    ICurrentUserProvider users) : IServiceCatalogQuery
+    ICurrentUserProvider users) : IServiceCatalogQuery, IServiceReferenceRegistry
 {
     private static readonly HashSet<string> ValidUoms =
         ["CONT20", "CONT40", "CONT45", "TEU", "TON", "TRIP", "DAY", "CONT_DAY", "SET"];
@@ -134,12 +134,14 @@ public sealed class CatalogService(
 
             if (existing.Uom != input.Uom)
             {
-                var used = (await db.QueryAsync<bool>(
-                    "SELECT EXISTS(SELECT 1 FROM pricing.price_list_line WHERE service_code = @Code)",
+                var used = (await db.QueryAsync<bool>(@"
+                    SELECT EXISTS(SELECT 1 FROM pricing.price_list_line WHERE service_code = @Code)
+                        OR EXISTS(SELECT 1 FROM contract.contract_service WHERE service_code = @Code)
+                        OR EXISTS(SELECT 1 FROM pricing.service_reference WHERE service_code = @Code)",
                     new { existing.Code },
                     token)).Single();
                 if (used)
-                    throw new DomainException(PricingErrorCode.ServiceInUse, "Dịch vụ đã được sử dụng trong bảng giá; không thể đổi đơn vị tính.");
+                    throw new DomainException(PricingErrorCode.ServiceInUse, "Dịch vụ đã được sử dụng; không thể đổi đơn vị tính.");
             }
 
             await db.ExecuteAsync(@"
@@ -183,6 +185,40 @@ public sealed class CatalogService(
                 throw new DomainException(PricingErrorCode.NotFound, "Không tìm thấy dịch vụ.");
 
             return (await ServicesAsync(ct: token)).Single(s => s.Id == id);
+        }, ct);
+
+    public Task MarkReferencedAsync(
+        IReadOnlyCollection<string> serviceCodes,
+        string documentType,
+        Guid documentId,
+        CancellationToken ct = default) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var normalizedType = RequireText(documentType, 40, "Loại chứng từ tham chiếu dịch vụ không hợp lệ.");
+            if (documentId == Guid.Empty)
+                throw new DomainException(SysErrorCode.SYS_VALIDATION, "Thiếu mã chứng từ tham chiếu dịch vụ.");
+
+            var codes = serviceCodes
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Select(c => c.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (codes.Length == 0)
+                return;
+
+            var existing = await db.QueryAsync<string>(
+                "SELECT code FROM pricing.service WHERE code = ANY(@codes) ORDER BY id FOR SHARE",
+                new { codes },
+                token);
+            if (existing.Count != codes.Length)
+                throw new DomainException(PricingErrorCode.NotFound, "Có mã dịch vụ tham chiếu không tồn tại.");
+
+            await db.ExecuteAsync(@"
+                INSERT INTO pricing.service_reference(service_code, document_type, document_id)
+                SELECT unnest(@codes::text[]), @normalizedType, @documentId
+                ON CONFLICT DO NOTHING",
+                new { codes, normalizedType, documentId },
+                token);
         }, ct);
 
     private static string ValidateServiceInput(ServiceInput input)

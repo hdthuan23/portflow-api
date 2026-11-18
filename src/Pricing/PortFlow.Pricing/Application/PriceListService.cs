@@ -23,7 +23,7 @@ public sealed class PriceListService(
     ICurrentUserProvider users,
     DomainEventPublisher events,
     EventMetadataFactory metadata,
-    IClock clock)
+    IClock clock) : IPriceListReadApi
 {
     private static readonly HashSet<string> ValidScopes = ["CONTRACT", "CUSTOMER", "SERVICE_GROUP", "GLOBAL"];
     private static readonly HashSet<string> ValidCurrencies = ["VND", "USD"];
@@ -454,6 +454,51 @@ public sealed class PriceListService(
         var row = await LoadHeaderAsync(id, locked: false, ct);
         EnsureCanRead(row);
         return await LoadChainVersionsAsync(row.Scope, row.ScopeId, row.ServiceType, ct);
+    }
+
+    public async Task<IReadOnlyList<PriceReference>> HistoryAsync(
+        string scope,
+        Guid? scopeId,
+        string serviceType,
+        CancellationToken ct = default)
+    {
+        if (!ValidScopes.Contains(scope))
+            throw new DomainException(PricingErrorCode.ScopeInvalid, "Phạm vi bảng giá không hợp lệ.");
+
+        var normalizedScopeId = scope == "GLOBAL" ? (Guid?)null : scopeId;
+        var normalizedType = scope == "GLOBAL" ? "*" : serviceType;
+
+        var rows = await db.QueryAsync<PriceListHeaderRow>(@"
+            SELECT id, code, scope, scope_id AS ScopeId, service_type AS ServiceType, name,
+                   list_version AS ListVersion, revision_number AS RevisionNumber, currency, status,
+                   valid_from AS ValidFrom, valid_to AS ValidTo, used_in_billing AS UsedInBilling,
+                   billed_through AS BilledThrough, previous_version_id AS PreviousVersionId,
+                   superseded_by_id AS SupersededById, source_addendum_id AS SourceAddendumId,
+                   workflow_instance_id AS WorkflowInstanceId, owner_department_id AS OwnerDepartmentId,
+                   created_by AS CreatedBy, note, version, created_at AS CreatedAt, updated_at AS UpdatedAt
+            FROM pricing.price_list
+            WHERE scope = @scope
+              AND scope_key = COALESCE(@normalizedScopeId, '00000000-0000-0000-0000-000000000000'::uuid)
+              AND service_type = @normalizedType
+            ORDER BY list_version DESC",
+            new { scope, normalizedScopeId, normalizedType },
+            ct);
+
+        foreach (var row in rows)
+            EnsureCanRead(row);
+
+        return rows.Select(p => new PriceReference(
+            p.Id,
+            p.Code,
+            p.Scope,
+            p.ScopeId,
+            p.ServiceType,
+            p.ListVersion,
+            p.Status,
+            p.ValidFrom,
+            p.ValidTo,
+            p.Currency,
+            p.SourceAddendumId)).ToList();
     }
 
     public async Task<IReadOnlyList<PriceAuditDto>> HistoryAsync(Guid id, CancellationToken ct = default)

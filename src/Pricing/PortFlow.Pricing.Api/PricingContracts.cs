@@ -36,6 +36,15 @@ public interface IServiceCatalogQuery
     Task<IReadOnlyList<ServiceItem>> MandatoryServicesAsync(CancellationToken ct = default);
 }
 
+public interface IServiceReferenceRegistry
+{
+    Task MarkReferencedAsync(
+        IReadOnlyCollection<string> serviceCodes,
+        string documentType,
+        Guid documentId,
+        CancellationToken ct = default);
+}
+
 public sealed record PriceSegment(
     string ServiceCode,
     LocalDate From,
@@ -54,11 +63,57 @@ public sealed record PriceGap(string ServiceCode, LocalDate From, LocalDate To);
 public sealed record Resolution(IReadOnlyList<PriceSegment> Segments, IReadOnlyList<PriceGap> Gaps);
 
 /// <summary>
-/// Public price resolution contract for Billing and preview queries.
+/// Public price resolution and usage-marking contract for Billing and preview queries.
 /// </summary>
 public interface IPricingResolver
 {
     Task<Resolution> ResolveAsync(
+        Guid contractId,
+        IReadOnlyList<string> serviceCodes,
+        LocalDate from,
+        LocalDate to,
+        CancellationToken ct = default);
+
+    Task MarkUsedAsync(Guid priceListId, LocalDate billedThrough, CancellationToken ct = default);
+
+    Task MarkUsedAsync(
+        IReadOnlyCollection<Guid> priceListIds,
+        LocalDate billedThrough,
+        CancellationToken ct = default);
+}
+
+public sealed record PriceReference(
+    Guid Id,
+    string Code,
+    string Scope,
+    Guid? ScopeId,
+    string ServiceType,
+    int ListVersion,
+    string Status,
+    LocalDate ValidFrom,
+    LocalDate? ValidTo,
+    string Currency,
+    Guid? SourceAddendumId);
+
+public interface IPriceListReadApi
+{
+    Task<IReadOnlyList<PriceReference>> HistoryAsync(
+        string scope,
+        Guid? scopeId,
+        string serviceType,
+        CancellationToken ct = default);
+}
+
+public sealed record BillablePriceSnapshot(PriceSegment Price, string ServiceName, decimal TaxRate);
+
+/// <summary>
+/// Atomic billing snapshot port: resolves prices, locks source price lists in UUID order,
+/// marks <c>usedInBilling</c> and <c>billedThrough</c>, and records immutable usage evidence in the caller's transaction.
+/// </summary>
+public interface IPricingSnapshotService
+{
+    Task<IReadOnlyList<BillablePriceSnapshot>> CaptureAsync(
+        Guid billingDocumentId,
         Guid contractId,
         IReadOnlyList<string> serviceCodes,
         LocalDate from,

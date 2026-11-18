@@ -4,6 +4,8 @@ using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Domain;
 using PortFlow.Pricing.Infrastructure;
 using PortFlow.Shared.Domain;
+using PortFlow.Shared.Persistence;
+using PortFlow.Shared.Security;
 
 namespace PortFlow.Pricing.Application;
 
@@ -11,8 +13,19 @@ public sealed class PricingResolverService(
     PricingStore db,
     IServiceCatalogQuery catalog,
     PricingResolver resolver,
-    PricingOptions options) : IPricingResolver
+    PricingOptions options,
+    ITransactionRunner tx,
+    ICurrentUserProvider users) : IPricingResolver
 {
+    private static readonly HashSet<string> HistoricalStatuses = ["EFFECTIVE", "SUPERSEDED", "EXPIRED"];
+
+    private sealed record MarkUsedRow(
+        Guid Id,
+        string Status,
+        LocalDate ValidFrom,
+        LocalDate? ValidTo,
+        bool UsedInBilling,
+        LocalDate? BilledThrough);
     private sealed record CandidateHeaderRow(
         Guid Id,
         string Scope,
@@ -70,6 +83,67 @@ public sealed class PricingResolverService(
         var request = new ResolveRequest(contractId, customerId, serviceGroups, from, to, candidates, options.Priority);
         return resolver.Resolve(request);
     }
+
+    public Task MarkUsedAsync(Guid priceListId, LocalDate billedThrough, CancellationToken ct = default) =>
+        MarkUsedAsync([priceListId], billedThrough, ct);
+
+    public Task MarkUsedAsync(
+        IReadOnlyCollection<Guid> priceListIds,
+        LocalDate billedThrough,
+        CancellationToken ct = default) =>
+        tx.ExecuteAsync(async token =>
+        {
+            var ids = priceListIds.Distinct().Order().ToArray();
+            if (ids.Length == 0)
+                return;
+
+            var published = await db.QueryAsync<Guid>(@"
+                SELECT id
+                FROM pricing.price_list
+                WHERE id = ANY(@ids)
+                  AND status IN ('EFFECTIVE', 'SUPERSEDED', 'EXPIRED')",
+                new { ids },
+                token);
+            if (published.Count != ids.Length)
+                throw new DomainException(PricingErrorCode.InvalidRange, "Chỉ được đánh dấu sử dụng cho bảng giá đã từng có hiệu lực.");
+
+            // Lock price lists in deterministic UUID order to prevent deadlocks when Billing marks multiple sources.
+            await db.LockRowsAsync(ids, token);
+
+            var actor = users.Current().Id;
+            foreach (var id in ids)
+            {
+                var p = await db.QuerySingleOrDefaultAsync<MarkUsedRow>(@"
+                    SELECT id, status, valid_from AS ValidFrom, valid_to AS ValidTo,
+                           used_in_billing AS UsedInBilling, billed_through AS BilledThrough
+                    FROM pricing.price_list
+                    WHERE id = @id",
+                    new { id },
+                    token) ?? throw new DomainException(PricingErrorCode.NotFound, "Không tìm thấy bảng giá.");
+
+                if (!HistoricalStatuses.Contains(p.Status) || billedThrough < p.ValidFrom)
+                    throw new DomainException(PricingErrorCode.InvalidRange, "Ngày tính tiền không thuộc kỳ hiệu lực của bảng giá.");
+
+                // A billing period spanning versions bills each price list only through its own last valid day.
+                var effectiveThrough = p.ValidTo is { } end && end < billedThrough ? end : billedThrough;
+                var nextBilledThrough = p.BilledThrough is null || p.BilledThrough < effectiveThrough
+                    ? effectiveThrough
+                    : p.BilledThrough;
+
+                var before = await db.SnapshotAsync(id, token);
+                await db.ExecuteAsync(@"
+                    UPDATE pricing.price_list
+                    SET used_in_billing = true,
+                        billed_through = @nextBilledThrough,
+                        version = version + 1,
+                        updated_at = now(),
+                        updated_by = @actor
+                    WHERE id = @id",
+                    new { id, nextBilledThrough, actor },
+                    token);
+                await db.RecordAuditAsync(id, actor, "BILLING_USED", token, beforeSnapshot: before);
+            }
+        }, ct);
 
     private async Task<Guid?> LookupCustomerIdAsync(Guid contractId, CancellationToken ct)
     {
