@@ -39,6 +39,7 @@ public static class Permission
     public const string ESIGN_READ = "ESign.Read";
     public const string ESIGN_CANCEL = "ESign.Cancel";
     public const string ESIGN_RETRY = "ESign.Retry";
+    public const string ESIGN_ADMIN = "ESign.Admin";
     public const string AUDIT_READ = "Audit.Read";
     public const string AUDIT_READ_ALL = "Audit.ReadAll";
     public const string AUDIT_EXPORT = "Audit.Export";
@@ -59,7 +60,7 @@ public static class Permission
         VOLUME_READ, VOLUME_RECORD, VOLUME_LOCK, VOLUME_REOPEN_PERIOD, VOLUME_IMPORT,
         PAYMENT_SHEET_READ, PAYMENT_SHEET_CREATE, PAYMENT_SHEET_RECONCILE, PAYMENT_SHEET_SUBMIT,
         PAYMENT_SHEET_SEND_ESIGN, PAYMENT_SHEET_PUBLISH, PAYMENT_SHEET_ADJUST,
-        WORKFLOW_ACT, WORKFLOW_ADMIN, ESIGN_READ, ESIGN_CANCEL, ESIGN_RETRY,
+        WORKFLOW_ACT, WORKFLOW_ADMIN, ESIGN_READ, ESIGN_CANCEL, ESIGN_RETRY, ESIGN_ADMIN,
         AUDIT_READ, AUDIT_READ_ALL, AUDIT_EXPORT,
         USER_ADMIN, ROLE_ADMIN, DOCUMENT_TYPE_ADMIN, DELEGATION_MANAGE, AI_USE, SYSTEM_ADMIN,
     ];

@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/PortFlow.ESign.Simulator/PortFlow.ESign.Simulator.csproj" />
     <Project Path="src/PortFlow.Host/PortFlow.Host.csproj" />
     <Project Path="src/PortFlow.Shared/PortFlow.Shared.csproj" />
   </Folder>
