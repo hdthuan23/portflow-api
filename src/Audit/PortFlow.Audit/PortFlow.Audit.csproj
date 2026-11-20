@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="..\..\PortFlow.Shared\PortFlow.Shared.csproj" />
+    <ProjectReference Include="..\..\Identity\PortFlow.Identity.Api\PortFlow.Identity.Api.csproj" />
+  </ItemGroup>
+</Project>

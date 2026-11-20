@@ -16,8 +16,13 @@ public sealed record JobSchedule
 
     public TimeSpan? FixedDelay { get; }
 
+    public TimeZoneInfo? TimeZone { get; private init; }
+
     public static JobSchedule ByCron(string expression) =>
         new(CronExpression.Parse(expression, CronFormat.IncludeSeconds), null);
+
+    public static JobSchedule ByCron(string expression, TimeZoneInfo timeZone) =>
+        new(CronExpression.Parse(expression, CronFormat.IncludeSeconds), null) { TimeZone = timeZone };
 
     public static JobSchedule WithFixedDelay(TimeSpan delay) => new(null, delay);
 
@@ -27,7 +32,7 @@ public sealed record JobSchedule
         {
             return delay;
         }
-        var next = Cron!.GetNextOccurrence(now, TimeZoneInfo.Local) ?? now.AddYears(1);
+        var next = Cron!.GetNextOccurrence(now, TimeZone ?? TimeZoneInfo.Local) ?? now.AddYears(1);
         return next - now;
     }
 }

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
+
 using PortFlow.Identity.Api;
 using PortFlow.Identity.Application;
 using PortFlow.Identity.Infrastructure.Keycloak;
@@ -34,6 +35,7 @@ public static class IdentityModule
         services.AddScoped<IUserDirectory, UserDirectory>();
         services.AddScoped<IdentityQueries>();
         services.AddScoped<DocumentTypeService>();
+        services.AddScoped<IDocumentSubmitRequirementsQuery, DocumentSubmitRequirementsQuery>();
         services.AddScoped<IDocumentTypeQuery>(sp => sp.GetRequiredService<DocumentTypeService>());
         services.AddScoped<DelegationService>();
         services.AddScoped<IDelegationQuery>(sp => sp.GetRequiredService<DelegationService>());

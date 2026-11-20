@@ -7,6 +7,7 @@ namespace PortFlow.Identity.Api;
 public static class Permission
 {
     public const string CUSTOMER_READ = "Customer.Read";
+    public const string CUSTOMER_READ_ALL = "Customer.ReadAll";
     public const string CUSTOMER_CREATE = "Customer.Create";
     public const string CUSTOMER_UPDATE = "Customer.Update";
     public const string CUSTOMER_SUSPEND = "Customer.Suspend";
@@ -19,6 +20,8 @@ public static class Permission
     public const string ADDENDUM_CREATE = "Addendum.Create";
     public const string ADDENDUM_SUBMIT = "Addendum.Submit";
     public const string SERVICE_CATALOG_MANAGE = "ServiceCatalog.Manage";
+    public const string CATALOG_READ = "Catalog.Read";
+    public const string PRICING_MANAGE_STANDARD = "Pricing.ManageStandard";
     public const string PRICE_LIST_READ = "PriceList.Read";
     public const string PRICE_LIST_CREATE = "PriceList.Create";
     public const string PRICE_LIST_SUBMIT = "PriceList.Submit";
@@ -52,9 +55,9 @@ public static class Permission
     /// <summary>Mọi permission theo thứ tự khai báo (= <c>Permission.values()</c>).</summary>
     public static readonly IReadOnlyList<string> All =
     [
-        CUSTOMER_READ, CUSTOMER_CREATE, CUSTOMER_UPDATE, CUSTOMER_SUSPEND,
+        CUSTOMER_READ, CUSTOMER_READ_ALL, CUSTOMER_CREATE, CUSTOMER_UPDATE, CUSTOMER_SUSPEND,
         CONTRACT_READ, CONTRACT_CREATE, CONTRACT_UPDATE, CONTRACT_SUBMIT, CONTRACT_CANCEL, CONTRACT_CLONE,
-        ADDENDUM_CREATE, ADDENDUM_SUBMIT, SERVICE_CATALOG_MANAGE,
+        ADDENDUM_CREATE, ADDENDUM_SUBMIT, SERVICE_CATALOG_MANAGE, CATALOG_READ, PRICING_MANAGE_STANDARD,
         PRICE_LIST_READ, PRICE_LIST_CREATE, PRICE_LIST_SUBMIT,
         VOLUME_READ, VOLUME_RECORD, VOLUME_LOCK, VOLUME_REOPEN_PERIOD, VOLUME_IMPORT,
         PAYMENT_SHEET_READ, PAYMENT_SHEET_CREATE, PAYMENT_SHEET_RECONCILE, PAYMENT_SHEET_SUBMIT,

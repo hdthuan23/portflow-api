@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using PortFlow.Identity.Api;
 using PortFlow.Identity.Application;
@@ -60,6 +61,15 @@ internal sealed class ProblemAuthorizationResultHandler : IAuthorizationMiddlewa
     {
         if (authorizeResult.Forbidden)
         {
+            if (context.User.Identity?.IsAuthenticated == true
+                && context.RequestServices.GetService<IAuthorizationDenialRecorder>() is { } denialRecorder)
+            {
+                var deniedUser = context.RequestServices.GetRequiredService<ICurrentUserProvider>().Current();
+                var failedPermissions = authorizeResult.AuthorizationFailure?.FailedRequirements
+                    .OfType<PermissionRequirement>().Select(x => x.Permission).Distinct().ToArray() ?? [];
+                await denialRecorder.RecordDeniedAsync(deniedUser.Id, deniedUser.FullName, context.Request.Method,
+                    context.Request.Path.Value ?? "/", CorrelationId.Current, failedPermissions, context.RequestAborted);
+            }
             var sodBlocked = context.Items[typeof(TokenCurrentUser)] is TokenCurrentUser { SodViolation: true }
                              && authorizeResult.AuthorizationFailure?.FailedRequirements.OfType<PermissionRequirement>()
                                  .Any(r => r.Permission == Permission.WORKFLOW_ACT) == true;
@@ -85,6 +95,14 @@ internal sealed class ScopeAuthorizationFilter(ScopedPermissionEvaluator evaluat
             if (!await evaluator.HasPermissionAsync(users.Current(), id, scope.ResourceType,
                     context.HttpContext.RequestAborted))
             {
+                var actor = users.Current();
+                if (context.HttpContext.User.Identity?.IsAuthenticated == true
+                    && context.HttpContext.RequestServices.GetService<IAuthorizationDenialRecorder>() is { } recorder)
+                {
+                    await recorder.RecordDeniedAsync(actor.Id, actor.FullName, context.HttpContext.Request.Method,
+                        context.HttpContext.Request.Path.Value ?? "/", CorrelationId.Current,
+                        [$"{scope.ResourceType}.{scope.Action}"], context.HttpContext.RequestAborted);
+                }
                 var problem = Problems.Of(AuthErrorCode.AUTH_FORBIDDEN, "You do not have permission to perform this action");
                 Problems.Enrich(context.HttpContext, problem);
                 context.Result = new ObjectResult(problem)
