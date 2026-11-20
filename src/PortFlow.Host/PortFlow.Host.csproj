@@ -13,4 +13,7 @@
     <ProjectReference Include="..\Audit\PortFlow.Audit\PortFlow.Audit.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="../Notification/PortFlow.Notification/PortFlow.Notification.csproj" />
+  </ItemGroup>
 </Project>

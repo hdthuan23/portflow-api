@@ -19,6 +19,9 @@ public sealed class ExternalizedAttribute : Attribute
         RoutingKey = parts[1];
     }
 
+    /// <summary>Opt in to broker routing enforcement; existing events remain non-mandatory.</summary>
+    public bool Mandatory { get; set; }
+
     public string Target { get; }
 
     public string Exchange { get; }

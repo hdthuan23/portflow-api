@@ -80,8 +80,14 @@ public sealed class PortFlowOptions
 
     public sealed class ListenerOptions
     {
-        /// <summary>false ở profile api: không tiêu thụ queue.</summary>
+        /// <summary>true starts every registration; false starts only EnabledQueues (empty by default).</summary>
         public bool AutoStartup { get; set; } = true;
+
+        /// <summary>Additional queues started when AutoStartup=false (e.g. API realtime only).
+        /// AutoStartup=true keeps the existing behavior: start every registered listener.</summary>
+        public string[] EnabledQueues { get; set; } = [];
+
+        internal bool ShouldStart(string queue) => AutoStartup || EnabledQueues.Contains(queue, StringComparer.Ordinal);
 
         public ushort Prefetch { get; set; } = 250;
 
