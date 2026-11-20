@@ -13,7 +13,7 @@ public sealed class BillingStore(DbSession session)
         volume_lock_seq AS "VolumeLockSeq", currency AS "Currency", status AS "Status",
         subtotal AS "Subtotal", tax_total AS "TaxTotal", grand_total AS "GrandTotal",
         workflow_instance_id AS "WorkflowInstanceId", signing_session_id AS "SigningSessionId",
-        signed_file_id AS "SignedFileId", version AS "Version"
+        signed_file_id AS "SignedFileId", version AS "Version", created_by AS "CreatedBy", reconciled_by AS "ReconciledBy"
         """;
 
     private const string LineColumns = """
@@ -34,6 +34,67 @@ public sealed class BillingStore(DbSession session)
     public async Task<SheetRow?> FindAsync(Guid id, CancellationToken ct) =>
         await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<SheetRow>(
             Command($"SELECT {SheetColumns} FROM billing.payment_sheet WHERE id=@id", new { id }, ct));
+
+    public async Task<SheetRow> LockAsync(Guid id, CancellationToken ct)
+    {
+        var sheet = await FindAsync(id, ct) ?? throw new PortFlow.Shared.Domain.DomainException(BillingError.NotFound);
+        if (sheet.AdjustsSheetId is { } parent)
+            await (await session.OpenAsync(ct)).ExecuteAsync(Command("SELECT id FROM billing.payment_sheet WHERE id=@parent FOR UPDATE", new { parent }, ct));
+        return (await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<SheetRow>(Command(
+            $"SELECT {SheetColumns} FROM billing.payment_sheet WHERE id=@id FOR UPDATE", new { id }, ct)))
+            ?? throw new PortFlow.Shared.Domain.DomainException(BillingError.NotFound);
+    }
+
+    public async Task SaveAsync(SheetRow sheet, Guid actor, CancellationToken ct)
+    {
+        await (await session.OpenAsync(ct)).ExecuteAsync(Command("""
+            UPDATE billing.payment_sheet SET status=@Status, subtotal=@Subtotal,tax_total=@TaxTotal,grand_total=@GrandTotal,volume_lock_seq=@VolumeLockSeq,
+                workflow_instance_id=@WorkflowInstanceId,signing_session_id=@SigningSessionId,signed_file_id=@SignedFileId,
+                reconciled_by=@ReconciledBy,reconciled_at=CASE WHEN @ReconciledBy IS NULL THEN NULL ELSE coalesce(reconciled_at,now()) END,
+                issued_by=CASE WHEN @Status='ISSUED' THEN @actor ELSE issued_by END,
+                issued_at=CASE WHEN @Status='ISSUED' THEN coalesce(issued_at,now()) ELSE issued_at END,
+                version=version+1,updated_by=@actor,updated_at=now() WHERE id=@Id
+            """, new { sheet.Id, sheet.Status, sheet.Subtotal, sheet.TaxTotal, sheet.GrandTotal,
+                sheet.WorkflowInstanceId, sheet.SigningSessionId, sheet.SignedFileId, sheet.ReconciledBy, sheet.VolumeLockSeq, actor }, ct));
+        sheet.Version++;
+    }
+
+    public async Task SaveLineAsync(LineRow line, CancellationToken ct) =>
+        await (await session.OpenAsync(ct)).ExecuteAsync(Command("""
+            UPDATE billing.payment_sheet_line SET manual_delta=@ManualDelta, manual_reason=@ManualReason,
+                amount=@Amount,tax_amount=@TaxAmount WHERE id=@Id AND sheet_id=@SheetId
+            """, line, ct));
+
+    public async Task ReplaceLinesAsync(Guid sheetId, IReadOnlyList<LineRow> lines, CancellationToken ct)
+    {
+        await (await session.OpenAsync(ct)).ExecuteAsync(Command(
+            "DELETE FROM billing.payment_sheet_line WHERE sheet_id=@sheetId", new { sheetId }, ct));
+        foreach (var line in lines) { line.SheetId = sheetId; await InsertLineAsync(line, ct); }
+    }
+
+    public async Task<bool> CorrectionPendingAsync(Guid id, CancellationToken ct) =>
+        await (await session.OpenAsync(ct)).ExecuteScalarAsync<bool>(Command("""
+            SELECT coalesce((SELECT action='SOURCE_CORRECTION_REQUESTED' FROM audit.audit_entry
+                WHERE root_type='PAYMENT_SHEET' AND root_id=@id
+                  AND action IN ('SOURCE_CORRECTION_REQUESTED','RECALCULATED') ORDER BY id DESC LIMIT 1),false)
+            """, new { id }, ct));
+
+    public async Task<decimal> ReservedCreditAsync(Guid originalLineId, Guid excludeSheet, CancellationToken ct) =>
+        await (await session.OpenAsync(ct)).ExecuteScalarAsync<decimal>(Command("""
+            SELECT coalesce(sum(l.amount+l.tax_amount),0) FROM billing.payment_sheet_line l
+            JOIN billing.payment_sheet s ON s.id=l.sheet_id
+            WHERE l.adjusts_line_id=@originalLineId AND s.adjustment_effect='CREDIT'
+                AND s.status<>'REJECTED' AND s.id<>@excludeSheet
+            """, new { originalLineId, excludeSheet }, ct));
+
+    public async Task<Guid?> DepartmentAsync(Guid id, CancellationToken ct) =>
+        await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<Guid?>(Command("""
+            SELECT u.department_id FROM billing.payment_sheet s JOIN identity.app_user u ON u.id=s.created_by WHERE s.id=@id
+            """, new { id }, ct));
+
+    public async Task<string?> CustomerNameAsync(Guid id, CancellationToken ct) =>
+        await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<string>(Command(
+            "SELECT name FROM customer.customer WHERE id=@id", new { id }, ct));
 
     public async Task<IReadOnlyList<LineRow>> LinesAsync(Guid sheetId, CancellationToken ct) =>
         (await (await session.OpenAsync(ct)).QueryAsync<LineRow>(
@@ -96,6 +157,12 @@ public sealed class BillingStore(DbSession session)
                     @AutoAmount,@ManualDelta,@ManualReason,@Amount,@TaxRateSnapshot,@TaxAmount,@Mandatory,@AdjustsLineId)
             """, line, ct));
 
+    public async Task<IReadOnlyList<BillingContractService>> ContractServicesAsync(Guid contractId, CancellationToken ct) =>
+        (await (await session.OpenAsync(ct)).QueryAsync<BillingContractService>(Command("""
+            SELECT service_code AS "Code", mandatory AS "Mandatory", valid_from AS "ValidFrom"
+            FROM contract.contract_service WHERE contract_id=@contractId ORDER BY service_code
+            """, new { contractId }, ct))).AsList();
+
     public async Task<VolumePeriodSource?> VolumePeriodAsync(Guid id, CancellationToken ct) =>
         await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<VolumePeriodSource>(Command("""
             SELECT contract_id AS "ContractId", period_from AS "PeriodFrom",
@@ -116,9 +183,9 @@ public sealed class BillingStore(DbSession session)
 
     public async Task<ContractSource?> ContractAsync(Guid id, CancellationToken ct) =>
         await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<ContractSource>(Command("""
-            SELECT id AS "Id", customer_id AS "CustomerId", status AS "Status",
+            SELECT id AS "Id", number AS "Number", customer_id AS "CustomerId", status AS "Status",
                    effective_from AS "EffectiveFrom", effective_to AS "EffectiveTo", currency AS "Currency"
-            FROM contract.contract WHERE id=@id
+            FROM contract.contract WHERE id=@id FOR SHARE
             """, new { id }, ct));
 
     public async Task<PriceSource?> PriceAsync(Guid priceListId, string serviceCode, DateOnly from, DateOnly to,
@@ -152,6 +219,7 @@ public sealed class BillingStore(DbSession session)
 
 public sealed class ContractSource
 {
+    public string Number { get; set; } = "";
     public Guid Id { get; set; }
     public Guid CustomerId { get; set; }
     public string Status { get; set; } = "";
@@ -186,4 +254,11 @@ public sealed class VolumeSource
     public DateOnly SegmentFrom { get; set; }
     public DateOnly SegmentTo { get; set; }
     public decimal Quantity { get; set; }
+}
+
+public sealed class BillingContractService
+{
+    public string Code { get; set; } = "";
+    public bool Mandatory { get; set; }
+    public DateOnly? ValidFrom { get; set; }
 }

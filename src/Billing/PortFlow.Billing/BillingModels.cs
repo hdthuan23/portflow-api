@@ -1,5 +1,6 @@
 using System.Net;
 using PortFlow.Shared.Domain;
+using PortFlow.Shared.Events;
 
 namespace PortFlow.Billing;
 
@@ -10,6 +11,8 @@ public static class BillingError
     public static readonly ErrorCode ContractInactive = new("PAY_CONTRACT_NOT_ACTIVE", HttpStatusCode.UnprocessableContent, "Hợp đồng không hiệu lực trong kỳ");
     public static readonly ErrorCode PriceMissing = new("PAY_PRICE_NOT_FOUND", HttpStatusCode.UnprocessableContent, "Không có bảng giá phù hợp cho dòng dịch vụ");
     public static readonly ErrorCode NegativeTotal = new("PAY_NEGATIVE_TOTAL", HttpStatusCode.UnprocessableContent, "Tổng tiền không được âm");
+    public static readonly ErrorCode InvalidState = new("PAY_INVALID_STATE", HttpStatusCode.Conflict, "Trạng thái bảng thanh toán không cho phép thao tác này");
+    public static readonly ErrorCode Conflict = new("PAY_VERSION_CONFLICT", HttpStatusCode.Conflict, "Bảng đã thay đổi, vui lòng tải lại");
 }
 
 public sealed record CreateLineRequest(string ServiceCode, DateOnly From, DateOnly To, decimal Quantity,
@@ -39,6 +42,9 @@ public sealed class SheetRow
     public Guid? SigningSessionId { get; set; }
     public Guid? SignedFileId { get; set; }
     public long Version { get; set; }
+    public Guid CreatedBy { get; set; }
+    public Guid? ReconciledBy { get; set; }
+    public bool RequiresESign => true;
 }
 
 public sealed class LineRow
@@ -67,6 +73,13 @@ public sealed class LineRow
 }
 
 public sealed record SheetDetail(SheetRow Sheet, IReadOnlyList<LineRow> Lines);
+public sealed record EditBillingLine(decimal Delta, string Reason, long ExpectedVersion);
+public sealed record BillingVersion(long ExpectedVersion);
+public sealed record BillingCorrection(long ExpectedVersion, string Reason);
+public sealed record CreateAdjustment(string Effect, string Reason);
+public sealed record AddAdjustmentLine(Guid OriginalLineId, decimal Quantity, long ExpectedVersion);
+[Externalized("portflow.events::billing.issued")]
+public sealed record BillingIssued(EventMetadata Metadata, Guid SheetId, string Number, Guid RecipientId) : IDomainEvent;
 
 public static class BillingMath
 {

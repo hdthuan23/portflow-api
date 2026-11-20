@@ -33,6 +33,9 @@ public sealed class BillingServiceOption
     public Guid PriceListId { get; set; }
     public string PriceListCode { get; set; } = "";
     public decimal UnitPrice { get; set; }
+    public decimal TaxRate { get; set; }
+    public string SegmentFrom { get; set; } = "";
+    public string SegmentTo { get; set; } = "";
 }
 public sealed class BillingVolumeOption
 {
@@ -40,6 +43,9 @@ public sealed class BillingVolumeOption
     public string SegmentFrom { get; set; } = "";
     public string SegmentTo { get; set; } = "";
     public decimal Quantity { get; set; }
+    public decimal BilledQuantity { get; set; }
+    public decimal Amount { get; set; }
+    public decimal TaxAmount { get; set; }
 }
 public sealed record BillingCreateOptions(IReadOnlyList<BillingContractOption> Contracts,
     IReadOnlyList<BillingPeriodOption> Periods, IReadOnlyList<BillingServiceOption> Services,
@@ -47,7 +53,7 @@ public sealed record BillingCreateOptions(IReadOnlyList<BillingContractOption> C
 
 [ApiController]
 [Route("api/v1/payment-sheets/create-options")]
-public sealed class BillingCreateOptionsController(DbSession session) : ControllerBase
+public sealed class BillingCreateOptionsController(DbSession session, BillingService billing) : ControllerBase
 {
     [HttpGet]
     [RequirePermission("PaymentSheet.Create")]
@@ -68,42 +74,29 @@ public sealed class BillingCreateOptionsController(DbSession session) : Controll
                    p.lock_seq AS "LockSeq", p.status AS "Status"
             FROM volume.volume_period p
             WHERE p.status='LOCKED' AND (@contractId IS NULL OR p.contract_id=@contractId)
+              AND NOT EXISTS (SELECT 1 FROM billing.payment_sheet b WHERE b.contract_id=p.contract_id
+                  AND b.period_id=p.id AND b.kind='ORIGINAL' AND b.status<>'REJECTED')
             ORDER BY p.period_from DESC
             """, new { contractId }, cancellationToken: ct))).AsList();
-        var services = (await connection.QueryAsync<BillingServiceOption>(new CommandDefinition("""
-            SELECT s.code AS "Code", s.name AS "Name", l.uom AS "Uom",
-                   cs.mandatory AS "Mandatory", p.id AS "PriceListId",
-                   p.code AS "PriceListCode", l.unit_price AS "UnitPrice"
-            FROM contract.contract_service cs
-            JOIN contract.contract c ON c.id=cs.contract_id
-            JOIN pricing.service s ON s.code=cs.service_code
-            JOIN pricing.price_list_line l ON l.service_code=s.code
-            JOIN pricing.price_list p ON p.id=l.price_list_id
-            WHERE cs.contract_id=@contractId AND c.status='ACTIVE'
-              AND p.status IN ('EFFECTIVE','SUPERSEDED','EXPIRED')
-              AND p.currency=c.currency
-              AND (p.scope='GLOBAL' OR (p.scope='CONTRACT' AND p.scope_id=c.id)
-                   OR (p.scope='CUSTOMER' AND p.scope_id=c.customer_id)
-                   OR (p.scope='SERVICE_GROUP' AND p.scope_id=s.group_id))
-              AND (@periodId IS NULL OR EXISTS (
-                  SELECT 1 FROM volume.volume_period dp WHERE dp.id=@periodId AND dp.status='LOCKED'
-                    AND p.valid_from<=dp.period_from
-                    AND (p.valid_to IS NULL OR p.valid_to>=dp.period_to)
-                    AND (cs.valid_from IS NULL OR cs.valid_from<=dp.period_from)))
-            ORDER BY s.code,
-                CASE p.scope WHEN 'CONTRACT' THEN 0 WHEN 'CUSTOMER' THEN 1
-                             WHEN 'SERVICE_GROUP' THEN 2 ELSE 3 END,
-                p.valid_from DESC, p.list_version DESC
-            """, new { contractId, periodId }, cancellationToken: ct))).AsList();
-        var volumes = (await connection.QueryAsync<BillingVolumeOption>(new CommandDefinition("""
-            SELECT r.service_code AS "ServiceCode", p.period_from::text AS "SegmentFrom",
-                   p.period_to::text AS "SegmentTo", sum(r.quantity) AS "Quantity"
-            FROM volume.volume_record r
-            JOIN volume.volume_period p ON p.id=r.period_id
-            WHERE r.period_id=@periodId AND p.status='LOCKED' AND r.status='CONFIRMED'
-            GROUP BY r.service_code,p.period_from,p.period_to
-            ORDER BY r.service_code
-            """, new { periodId }, cancellationToken: ct))).AsList();
+        IReadOnlyList<LineRow> preview = contractId is { } selectedContract && periodId is { } selectedPeriod
+            ? await billing.PreviewAsync(selectedContract, selectedPeriod, ct) : [];
+        var priceIds = preview.Select(line => line.PriceListId!.Value).Distinct().ToArray();
+        var priceCodes = (await connection.QueryAsync<(Guid Id, string Code)>(new CommandDefinition(
+            "SELECT id, code FROM pricing.price_list WHERE id=ANY(@priceIds)", new { priceIds }, cancellationToken: ct)))
+            .ToDictionary(p => p.Id, p => p.Code);
+        var services = preview.Select(line => new BillingServiceOption
+        {
+            Code = line.ServiceCode, Name = line.ServiceNameSnapshot, Uom = line.UomSnapshot,
+            Mandatory = line.Mandatory, PriceListId = line.PriceListId!.Value,
+            PriceListCode = priceCodes[line.PriceListId.Value], UnitPrice = line.UnitPriceSnapshot, TaxRate = line.TaxRateSnapshot,
+            SegmentFrom = line.SegmentFrom.ToString("yyyy-MM-dd"), SegmentTo = line.SegmentTo.ToString("yyyy-MM-dd")
+        }).ToArray();
+        var volumes = preview.Select(line => new BillingVolumeOption
+        {
+            ServiceCode = line.ServiceCode, SegmentFrom = line.SegmentFrom.ToString("yyyy-MM-dd"),
+            SegmentTo = line.SegmentTo.ToString("yyyy-MM-dd"), Quantity = line.ActualQuantity, BilledQuantity = line.BilledQuantity,
+            Amount = line.Amount, TaxAmount = line.TaxAmount
+        }).ToArray();
         return new BillingCreateOptions(contracts, periods, services, volumes);
     }
 }
