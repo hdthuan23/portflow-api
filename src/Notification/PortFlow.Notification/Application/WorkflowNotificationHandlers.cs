@@ -12,7 +12,7 @@ namespace PortFlow.Notification.Application;
 internal static class WorkflowNotifications
 {
     internal static Task CreateAsync(NotificationStore store, ITransactionRunner tx, IBusinessClock clock,
-        IDomainEvent source, IEnumerable<Guid> recipients, string type, string title, string body,
+        IDomainEvent source, IEnumerable<Guid> recipients, string type,
         string documentType, Guid documentId, DomainEventPublisher publisher, CancellationToken ct)
     {
         var ids = recipients.Distinct().ToArray();
@@ -20,6 +20,17 @@ internal static class WorkflowNotifications
             throw new InvalidOperationException("Workflow event is missing a notification recipient; delivery must be retried after correction.");
         if (documentId == Guid.Empty || string.IsNullOrWhiteSpace(documentType) || source.Metadata.EventId == Guid.Empty)
             throw new InvalidOperationException("Workflow notification requires document and source event identity.");
+
+        var documentLabel = DocumentLabel(documentType);
+        var (title, body) = type switch
+        {
+            "workflow.StepAssigned" => ($"{documentLabel} cần phê duyệt", $"Có {documentLabel.ToLowerInvariant()} đang chờ bạn phê duyệt."),
+            "workflow.DocumentApproved" => ($"{documentLabel} đã được phê duyệt", $"{documentLabel} của bạn đã được phê duyệt."),
+            "workflow.DocumentRejected" => ($"{documentLabel} bị từ chối", $"{documentLabel} của bạn đã bị từ chối."),
+            "workflow.RevisionRequested" => ($"{documentLabel} cần chỉnh sửa", $"{documentLabel} của bạn cần được chỉnh sửa."),
+            _ => throw new ArgumentOutOfRangeException(nameof(type), type, "Unsupported workflow notification type.")
+        };
+
         return tx.ExecuteAsync(async token =>
         {
             var createdAt = clock.Now();
@@ -35,6 +46,14 @@ internal static class WorkflowNotifications
             }
         }, ct);
     }
+
+    private static string DocumentLabel(string? documentType) => documentType?.Trim().ToUpperInvariant() switch
+    {
+        "CONTRACT" => "Hợp đồng",
+        "ADDENDUM" => "Phụ lục",
+        "PRICE_LIST" => "Bảng giá",
+        _ => "Hồ sơ"
+    };
 }
 
 public sealed class StepAssignedNotificationHandler(NotificationStore store, ITransactionRunner tx, IBusinessClock clock, DomainEventPublisher publisher)
@@ -42,7 +61,7 @@ public sealed class StepAssignedNotificationHandler(NotificationStore store, ITr
 {
     public Task HandleAsync(StepAssigned e, CancellationToken ct) =>
         WorkflowNotifications.CreateAsync(store, tx, clock, e, e.AssigneeIds, "workflow.StepAssigned",
-            "Workflow step assigned", "A workflow step requires your review.", e.DocumentType, e.DocumentId, publisher, ct);
+            e.DocumentType, e.DocumentId, publisher, ct);
 }
 
 public sealed class DocumentApprovedNotificationHandler(NotificationStore store, ITransactionRunner tx, IBusinessClock clock, DomainEventPublisher publisher)
@@ -50,7 +69,7 @@ public sealed class DocumentApprovedNotificationHandler(NotificationStore store,
 {
     public Task HandleAsync(DocumentApproved e, CancellationToken ct) =>
         WorkflowNotifications.CreateAsync(store, tx, clock, e, new[] { e.SubmitterId }, "workflow.DocumentApproved",
-            "Document approved", "Your document has been approved.", e.DocumentType, e.DocumentId, publisher, ct);
+            e.DocumentType, e.DocumentId, publisher, ct);
 }
 
 public sealed class DocumentRejectedNotificationHandler(NotificationStore store, ITransactionRunner tx, IBusinessClock clock, DomainEventPublisher publisher)
@@ -58,7 +77,7 @@ public sealed class DocumentRejectedNotificationHandler(NotificationStore store,
 {
     public Task HandleAsync(DocumentRejected e, CancellationToken ct) =>
         WorkflowNotifications.CreateAsync(store, tx, clock, e, new[] { e.SubmitterId }, "workflow.DocumentRejected",
-            "Document rejected", "Your document has been rejected.", e.DocumentType, e.DocumentId, publisher, ct);
+            e.DocumentType, e.DocumentId, publisher, ct);
 }
 
 public sealed class RevisionRequestedNotificationHandler(NotificationStore store, ITransactionRunner tx, IBusinessClock clock, DomainEventPublisher publisher)
@@ -66,5 +85,5 @@ public sealed class RevisionRequestedNotificationHandler(NotificationStore store
 {
     public Task HandleAsync(RevisionRequested e, CancellationToken ct) =>
         WorkflowNotifications.CreateAsync(store, tx, clock, e, new[] { e.SubmitterId }, "workflow.RevisionRequested",
-            "Document revision requested", "Your document requires revision.", e.DocumentType, e.DocumentId, publisher, ct);
+            e.DocumentType, e.DocumentId, publisher, ct);
 }
