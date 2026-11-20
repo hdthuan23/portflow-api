@@ -21,6 +21,100 @@ public sealed class WorkflowNotificationIT(IntegrationFixture fixture) : Integra
     }
     private Task<long> Rows(Guid eventId) => CountAsync("SELECT count(*) FROM notification.notification WHERE source_event_id=@eventId", new { eventId });
 
+    [Theory]
+    [InlineData("CONTRACT", "Hợp đồng")]
+    [InlineData("contract", "Hợp đồng")]
+    [InlineData("ADDENDUM", "Phụ lục")]
+    [InlineData("aDdEnDuM", "Phụ lục")]
+    [InlineData("PRICE_LIST", "Bảng giá")]
+    [InlineData("price_list", "Bảng giá")]
+    [InlineData(" CONTRACT ", "Hợp đồng")]
+    [InlineData("DEMO", "Hồ sơ")]
+    [InlineData("UNKNOWN", "Hồ sơ")]
+    [InlineData("TEST/TYPE", "Hồ sơ")]
+    public async Task AllWorkflowEventsUseExactVietnameseText(string documentType, string label)
+    {
+        var assignee = Guid.NewGuid();
+        var submitter = Guid.NewGuid();
+        var document = Guid.NewGuid();
+        var instance = Guid.NewGuid();
+        IDomainEvent[] events = [
+            new StepAssigned(Metadata(), instance, documentType, document, 1, 1, "Review", [assignee], null, submitter, DocumentSummary.Empty()),
+            new DocumentApproved(Metadata(), instance, documentType, document, submitter, false, DocumentSummary.Empty()),
+            new DocumentRejected(Metadata(), instance, documentType, document, submitter, assignee, "private comment", DocumentSummary.Empty()),
+            new RevisionRequested(Metadata(), instance, documentType, document, submitter, assignee, 1, "private comment", DocumentSummary.Empty())];
+        var expected = new[]
+        {
+            (Type: "workflow.StepAssigned", Title: $"{label} cần phê duyệt", Body: $"Có {label.ToLowerInvariant()} đang chờ bạn phê duyệt.", Recipient: assignee),
+            (Type: "workflow.DocumentApproved", Title: $"{label} đã được phê duyệt", Body: $"{label} của bạn đã được phê duyệt.", Recipient: submitter),
+            (Type: "workflow.DocumentRejected", Title: $"{label} bị từ chối", Body: $"{label} của bạn đã bị từ chối.", Recipient: submitter),
+            (Type: "workflow.RevisionRequested", Title: $"{label} cần chỉnh sửa", Body: $"{label} của bạn cần được chỉnh sửa.", Recipient: submitter)
+        };
+
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        foreach (var e in events)
+        {
+            switch (e)
+            {
+                case StepAssigned step:
+                    await services.GetRequiredService<StepAssignedNotificationHandler>().HandleAsync(step, default);
+                    break;
+                case DocumentApproved approved:
+                    await services.GetRequiredService<DocumentApprovedNotificationHandler>().HandleAsync(approved, default);
+                    break;
+                case DocumentRejected rejected:
+                    await services.GetRequiredService<DocumentRejectedNotificationHandler>().HandleAsync(rejected, default);
+                    break;
+                case RevisionRequested revision:
+                    await services.GetRequiredService<RevisionRequestedNotificationHandler>().HandleAsync(revision, default);
+                    break;
+            }
+        }
+
+        for (var i = 0; i < events.Length; i++)
+        {
+            var message = expected[i];
+            var eventId = events[i].Metadata.EventId;
+            Assert.Equal(1, await Rows(eventId));
+            Assert.Equal(1, await CountAsync("""
+                SELECT count(*) FROM notification.notification
+                WHERE source_event_id=@eventId AND recipient_user_id=@recipient
+                  AND type=@type AND title=@title AND body=@body AND link=@link
+                """, new
+            {
+                eventId,
+                recipient = message.Recipient,
+                type = message.Type,
+                title = message.Title,
+                body = message.Body,
+                link = $"/review/{Uri.EscapeDataString(documentType)}/{document:D}"
+            }));
+        }
+
+        await ExecuteAsync("UPDATE notification.notification SET read_at='2026-11-17T00:00:00Z' WHERE source_event_id=@eventId",
+            new { eventId = events[0].Metadata.EventId });
+        await services.GetRequiredService<StepAssignedNotificationHandler>().HandleAsync((StepAssigned)events[0], default);
+        Assert.Equal(1, await Rows(events[0].Metadata.EventId));
+        Assert.Equal(1, await CountAsync("""
+            SELECT count(*) FROM notification.notification
+            WHERE source_event_id=@eventId AND read_at='2026-11-17T00:00:00Z'
+            """, new { eventId = events[0].Metadata.EventId }));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" \t ")]
+    public async Task NullOrBlankDocumentTypeKeepsExistingValidation(string? documentType)
+    {
+        var e = new DocumentApproved(Metadata(), Guid.NewGuid(), documentType!, Guid.NewGuid(), Guid.NewGuid(), false, DocumentSummary.Empty());
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            scope.ServiceProvider.GetRequiredService<DocumentApprovedNotificationHandler>().HandleAsync(e, default));
+        Assert.Equal(0, await Rows(e.Metadata.EventId));
+    }
+
     [Fact]
     public async Task SharedDeliveryMapsAllEventsAndRetriesPreserveReadState()
     {
