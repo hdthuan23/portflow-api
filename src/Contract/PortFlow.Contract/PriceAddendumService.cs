@@ -6,9 +6,7 @@ using Dapper;
 using PortFlow.Contract.Api;
 using PortFlow.Shared.Config;
 using PortFlow.Shared.Domain;
-using PortFlow.Shared.Events;
 using PortFlow.Shared.Persistence;
-using PortFlow.Shared.Scheduling;
 using PortFlow.Shared.Time;
 
 namespace PortFlow.Contract;
@@ -17,8 +15,7 @@ internal sealed class PriceAddendumService(
     DbSession session,
     ITransactionRunner tx,
     IBusinessClock clock,
-    DomainEventPublisher events,
-    EventMetadataFactory metadata) : IPriceAddendumQuery
+    IContractLifecycleService lifecycle) : IPriceAddendumQuery
 {
     private const string Select = @"
         SELECT a.id, a.contract_id AS ContractId, a.number, a.effective_from AS EffectiveFrom,
@@ -73,22 +70,8 @@ internal sealed class PriceAddendumService(
                     new ErrorCode("PRC_ADDENDUM_NOT_EFFECTIVE", HttpStatusCode.Conflict, "Phụ lục phải đã duyệt và đến ngày hiệu lực."));
             }
 
-            var meta = metadata.Create();
-            await conn.ExecuteAsync(new CommandDefinition(@"
-                UPDATE contract.addendum
-                SET status = 'APPLIED',
-                    applied_at = @now,
-                    updated_at = @now,
-                    updated_by = @actor,
-                    version = version + 1
-                WHERE id = @id",
-                new { id, now = clock.Now(), actor = meta.ActorId },
-                session.Transaction,
-                cancellationToken: token));
-
-            await events.PublishAsync(
-                new AddendumEffective(meta, row.Id, row.ContractId, row.EffectiveFrom, row.Lines),
-                token);
+            // All entry points use the F04 lifecycle, including artifact/config/parent/order checks.
+            await lifecycle.ApplyAddendumAsync(id, clock.Today(), token);
         }, ct);
 
     private static void Decode(PriceAddendum row)
@@ -96,32 +79,5 @@ internal sealed class PriceAddendumService(
         using var json = JsonDocument.Parse(row.ChangesJson);
         if (json.RootElement.TryGetProperty("lines", out var lines))
             row.Lines = lines.Deserialize<List<AddendumPriceChange>>(JsonConfig.Options) ?? [];
-    }
-}
-
-internal sealed class PriceAddendumLifecycleJob(
-    IPriceAddendumQuery addenda,
-    DbSession session,
-    IBusinessClock clock) : IScheduledJob
-{
-    public string Name => "contract-price-addendum-effective";
-    public JobSchedule Schedule => JobSchedule.WithFixedDelay(TimeSpan.FromMinutes(1));
-    public TimeSpan? InitialDelay => TimeSpan.FromSeconds(5);
-
-    public async Task RunAsync(CancellationToken cancellationToken)
-    {
-        var conn = await session.OpenAsync(cancellationToken);
-        var ids = await conn.QueryAsync<Guid>(new CommandDefinition(@"
-            SELECT id
-            FROM contract.addendum
-            WHERE type = 'PRICE_CHANGE'
-              AND status = 'APPROVED'
-              AND effective_from <= @today
-            ORDER BY effective_from, id",
-            new { today = clock.Today() },
-            cancellationToken: cancellationToken));
-
-        foreach (var id in ids)
-            await addenda.ApplyAsync(id, cancellationToken);
     }
 }

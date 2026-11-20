@@ -86,14 +86,22 @@ public sealed class AddendumPriceChangeListener(
     private async Task<List<Guid>> ApplyAsync(AddendumEffective e, CancellationToken ct)
     {
         var source = await addenda.FindAsync(e.AddendumId, ct);
-        var contract = await contracts.TermsAtAsync(e.ContractId, e.EffectiveFrom, ct);
+        var summary = await contracts.GetSummaryAsync(e.ContractId, ct);
+        var terms = await contracts.GetTermsAtAsync(e.ContractId, e.EffectiveFrom, ct);
+        var effectiveServices = await contracts.GetServicesAtAsync(e.ContractId, e.EffectiveFrom, ct);
+        // Current status does not invalidate an already applied historical addendum.
+        var contract = summary is null || terms is null ? null : new ContractTarget
+        {
+            Id = summary.Id, Number = summary.Number, OwnerDepartmentId = summary.OwnerDepartmentId,
+            EffectiveFrom = summary.EffectiveFrom, EffectiveTo = terms.EffectiveTo,
+            Services = effectiveServices.Select(s => new ContractService(s.ServiceCode, s.Mandatory)).ToList()
+        };
 
         if (source is null
             || source.Status != "APPLIED"
             || source.ContractId != e.ContractId
             || source.EffectiveFrom != e.EffectiveFrom
             || contract is null
-            || contract.Status is not ("ACTIVE" or "APPROVED")
             || e.EffectiveFrom < contract.EffectiveFrom
             || e.EffectiveFrom > contract.EffectiveTo)
         {
@@ -108,6 +116,18 @@ public sealed class AddendumPriceChangeListener(
 
         if (!e.PriceChanges.OrderBy(l => l.ServiceCode).SequenceEqual(source.Lines.OrderBy(l => l.ServiceCode)))
             throw new DomainException(PricingErrorCode.ScopeTargetInvalid, "Sự kiện không khớp nội dung phụ lục đã duyệt.");
+
+        // Delivery can be out of order. A later change must wait for earlier applied sources.
+        var earlier = (await addenda.ForContractAsync(e.ContractId, ct))
+            .Where(a => a.Id != e.AddendumId && a.Status == "APPLIED" && a.EffectiveFrom < e.EffectiveFrom).ToList();
+        if (earlier.Count > 0)
+        {
+            var completed = await db.QueryAsync<Guid>(
+                "SELECT addendum_id FROM pricing.addendum_application WHERE addendum_id=ANY(@ids) AND status='APPLIED'",
+                new { ids = earlier.Select(a => a.Id).ToArray() }, ct);
+            if (completed.Count != earlier.Count)
+                throw new InvalidOperationException("Earlier price addenda are not ready; retry after they are applied in Pricing.");
+        }
 
         var services = await catalog.ByCodesAsync(e.PriceChanges.Select(l => l.ServiceCode).ToArray(), ct);
         foreach (var line in e.PriceChanges)
@@ -180,13 +200,16 @@ public sealed class AddendumPriceChangeListener(
             }
             else
             {
-                var groupServices = await catalog.ServicesAsync(groupCode: group.Key, active: true, ct: ct);
-                var baseline = await resolver.ResolveAsync(
+                var allServices = await catalog.ByCodesAsync(contract.Services.Select(s => s.ServiceCode).ToArray(), ct);
+                var unchanged = allServices.Values.Where(s => s.GroupCode == group.Key && !group.Any(l => l.ServiceCode == s.Code)).ToList();
+                var baseline = unchanged.Count == 0 ? new Resolution([], []) : await resolver.ResolveAsync(
                     e.ContractId,
-                    groupServices.Select(s => s.Code).ToArray(),
+                    unchanged.Select(s => s.Code).ToArray(),
                     e.EffectiveFrom,
                     e.EffectiveFrom,
                     ct);
+                if (baseline.Gaps.Count > 0 || baseline.Segments.Any(seg => seg.Currency != currency))
+                    throw new DomainException(PricingErrorCode.NoPrice, "Unchanged contract services need a complete baseline in the addendum currency.");
                 lines = baseline.Segments
                     .Where(seg => seg.Currency == currency)
                     .Select(seg => new LineInput(seg.ServiceCode, seg.UnitPrice, seg.Uom, seg.MinQty, null))
@@ -224,4 +247,14 @@ public sealed class AddendumPriceChangeListener(
 
         return createdIds;
     }
+}
+
+// Distinct listener ID preserves durable legacy publications without changing Shared dispatch semantics.
+public sealed class ContractAddendumPriceChangeListener(AddendumPriceChangeListener legacy)
+    : IDomainEventListener<PortFlow.Contract.Api.Events.AddendumEffective>
+{
+    public Task HandleAsync(PortFlow.Contract.Api.Events.AddendumEffective e, CancellationToken ct) =>
+        e.Type != "PRICE_CHANGE" ? Task.CompletedTask : legacy.HandleAsync(new AddendumEffective(e.Metadata,
+            e.AddendumId, e.ContractId, e.EffectiveFrom,
+            e.PriceChanges.Select(l => new AddendumPriceChange(l.ServiceCode, l.UnitPrice, l.Currency)).ToList()), ct);
 }

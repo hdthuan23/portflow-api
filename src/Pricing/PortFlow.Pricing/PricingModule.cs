@@ -34,6 +34,7 @@ public static class PricingModule
         services.AddScoped<IServiceCatalogQuery>(sp => sp.GetRequiredService<CatalogService>());
         services.AddScoped<IServiceReferenceRegistry>(sp => sp.GetRequiredService<CatalogService>());
         services.AddScoped<IContractServiceCatalog, ContractServiceCatalogAdapter>();
+        services.AddScoped<IContractPriceChangeGuard, ContractPriceChangeGuard>();
         services.AddScoped<IPricingResolver>(sp => sp.GetRequiredService<PricingResolverService>());
         services.AddScoped<IPriceListReadApi>(sp => sp.GetRequiredService<PriceListService>());
         services.AddScoped<IPriceListLifecycleApi>(sp => sp.GetRequiredService<PricingApproval>());
@@ -47,6 +48,7 @@ public static class PricingModule
         services.AddDomainEventListener<RevisionRequested, PricingRevisionNotifications>();
         services.AddDomainEventListener<DocumentApproved, PricingApprovedNotifications>();
         services.AddDomainEventListener<AddendumEffective, AddendumPriceChangeListener>();
+        services.AddDomainEventListener<PortFlow.Contract.Api.Events.AddendumEffective, ContractAddendumPriceChangeListener>();
         services.AddControllers().AddApplicationPart(typeof(CatalogController).Assembly);
         return builder;
     }

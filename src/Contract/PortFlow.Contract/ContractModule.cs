@@ -35,6 +35,7 @@ public static class ContractModule
         s.AddScoped<AddendumCommandService>();
         s.AddScoped<AddendumApplier>();
         s.AddScoped<AddendumRules>();
+        s.AddScoped<IPriceChangePreflight, PricingPreflightAdapter>();
         s.AddScoped<ContractTimeline>();
         s.AddScoped<ContractSubmissionPolicy>();
         s.AddScoped<ISubmitRequirementsSource, IdentitySubmitRequirementsAdapter>();
@@ -49,7 +50,6 @@ public static class ContractModule
         s.AddScoped<IContractQuery, ContractQueryService>();
         s.AddScoped<ContractTargetQuery>();
         s.AddScoped<IPriceAddendumQuery, PriceAddendumService>();
-        s.AddScheduledJob<PriceAddendumLifecycleJob>();
         s.AddScoped<IContractLifecycleService, ContractLifecycleService>();
         s.AddScoped<IApprovableDocumentHandler, ContractApprovalHandler>();
         s.AddScoped<IApprovableDocumentHandler, AddendumApprovalHandler>();
