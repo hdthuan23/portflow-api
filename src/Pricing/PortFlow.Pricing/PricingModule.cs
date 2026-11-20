@@ -33,6 +33,7 @@ public static class PricingModule
         services.AddScoped<PricingSnapshotService>();
         services.AddScoped<IServiceCatalogQuery>(sp => sp.GetRequiredService<CatalogService>());
         services.AddScoped<IServiceReferenceRegistry>(sp => sp.GetRequiredService<CatalogService>());
+        services.AddScoped<IContractServiceCatalog, ContractServiceCatalogAdapter>();
         services.AddScoped<IPricingResolver>(sp => sp.GetRequiredService<PricingResolverService>());
         services.AddScoped<IPriceListReadApi>(sp => sp.GetRequiredService<PriceListService>());
         services.AddScoped<IPriceListLifecycleApi>(sp => sp.GetRequiredService<PricingApproval>());
