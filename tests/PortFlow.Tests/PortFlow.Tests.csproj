@@ -27,6 +27,7 @@
     <None Include="..\..\db\**\*.sql" LinkBase="db" CopyToOutputDirectory="PreserveNewest" />
     <!-- Realm Keycloak cho test với Keycloak thật (Category=Keycloak) -->
     <None Include="..\..\infra\keycloak\portflow-realm.json" Link="keycloak\portflow-realm.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Pricing\Golden\*.csv" CopyToOutputDirectory="PreserveNewest" />
     <None Update="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
