@@ -14,6 +14,10 @@ namespace PortFlow.Contract.Application;
 
 public sealed class ContractQueryService(ContractDbContext db, ContractReadRepository reads, IBusinessClock clock, ContractCustomerQuery customerReads) : IContractQuery
 {
+    public Task<ContractReminderCandidatesPage> GetReminderCandidatesAsync(LocalDate businessDate,
+        LocalDate effectiveToFromInclusive, LocalDate effectiveToToInclusive,
+        Guid? afterContractId = null, int limit = 100, CancellationToken ct = default) =>
+        reads.ReminderCandidatesAsync(businessDate, effectiveToFromInclusive, effectiveToToInclusive, afterContractId, limit, ct);
     public Task<CustomerContracts> OverviewByCustomerAsync(Guid id, ICurrentUser actor, CancellationToken ct = default) => customerReads.OverviewByCustomerAsync(id, actor, ct);
     public Task<PageResponse<CustomerContract>> ListByCustomerAsync(Guid id, ICurrentUser actor, int page, int size, CancellationToken ct = default) => customerReads.ListByCustomerAsync(id, actor, page, size, ct);
     public Task<IReadOnlyList<Guid>> IdsByCustomerAsync(Guid id, ICurrentUser actor, CancellationToken ct = default) => customerReads.IdsByCustomerAsync(id, actor, ct);

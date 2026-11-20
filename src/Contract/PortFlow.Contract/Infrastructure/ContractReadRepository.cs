@@ -4,6 +4,7 @@ using NodaTime;
 
 using PortFlow.Contract.Api;
 using PortFlow.Contract.Domain;
+using PortFlow.Shared.Domain;
 
 using ContractEntity = PortFlow.Contract.Domain.Contract;
 
@@ -67,7 +68,33 @@ public sealed class ContractReadRepository(ContractDbContext db)
         .ThenBy(a => a.Type == AddendumType.EXTENSION ? 0 : a.Type == AddendumType.PAYMENT_TERMS ? 1 : a.Type == AddendumType.SERVICE_ADDITION ? 2 : 3).ThenBy(a => a.Id).Select(a => a.Id).Take(limit).ToListAsync(ct);
     public async Task<IReadOnlyList<ExpiringContract>> ExpiringOnAsync(LocalDate target, LocalDate today, CancellationToken ct) => (await All.Where(c => c.Status == ContractStatus.ACTIVE && c.EffectiveTo == target).OrderBy(c => c.Number).ToListAsync(ct)).Select(c => new ExpiringContract(c.Id, c.Number, c.CustomerId, c.EffectiveTo, Period.DaysBetween(today, c.EffectiveTo), c.OwnerDepartmentId, c.SubmitterId)).ToList();
     public async Task<IReadOnlyList<AddendumSummary>> AppliedAddendaAsync(Guid id, LocalDate from, LocalDate? to, CancellationToken ct) => (await db.Addenda.AsNoTracking().Where(a => a.ContractId == id && a.Status == AddendumStatus.APPLIED && a.EffectiveFrom >= from && (to == null || a.EffectiveFrom <= to)).OrderBy(a => a.EffectiveFrom).ThenBy(a => a.Seq).ToListAsync(ct)).Select(a => new AddendumSummary(a.Id, a.Number, a.ContractId, a.Type.ToString(), a.EffectiveFrom, a.Status.ToString(), a.AppliedAt)).ToList();
-    // Internal until the F11 range/publisher contract is agreed. No notification is emitted here.
+    public async Task<ContractReminderCandidatesPage> ReminderCandidatesAsync(LocalDate businessDate,
+        LocalDate fromInclusive, LocalDate toInclusive, Guid? afterContractId, int limit, CancellationToken ct)
+    {
+        if (fromInclusive > toInclusive || limit is < 1 or > 100)
+            throw new DomainException(SysErrorCode.SYS_VALIDATION,
+                "Reminder expiration bounds must be ordered and limit must be between 1 and 100");
+        var horizon = businessDate.PlusDays(30);
+        var query = All.Where(c => c.Status == ContractStatus.ACTIVE
+            && c.EffectiveFrom <= businessDate && c.EffectiveTo > businessDate && c.EffectiveTo <= horizon
+            && c.EffectiveTo >= fromInclusive && c.EffectiveTo <= toInclusive
+            && (!c.RequiresESign || c.SigningState == SigningState.SIGNED)
+            && db.ActivePeriods.Any(p => p.ContractId == c.Id && p.ValidFrom <= businessDate && p.ValidTo >= businessDate)
+            && !db.Addenda.Any(a => a.ContractId == c.Id && a.Type == AddendumType.EXTENSION
+                && a.Status == AddendumStatus.APPROVED && a.EffectiveFrom <= businessDate));
+        if (afterContractId is { } cursor)
+            query = query.Where(c => c.Id.CompareTo(cursor) > 0);
+        // One extra row distinguishes a full last page from a page that actually has a successor.
+        var rows = await query.OrderBy(c => c.Id).Select(c => new
+        {
+            c.Id, c.Number, c.CustomerId, c.EffectiveTo, OwnerId = c.SubmitterId ?? c.CreatedBy, c.OwnerDepartmentId,
+        }).Take(limit + 1).ToListAsync(ct);
+        var items = rows.Take(limit).Select(c => new ContractReminderCandidate(c.Id, c.Number, c.CustomerId,
+            c.EffectiveTo, Period.DaysBetween(businessDate, c.EffectiveTo), c.OwnerId, c.OwnerDepartmentId)).ToList();
+        return new(items, rows.Count > limit ? items[^1].ContractId : null);
+    }
+
+    // Legacy internal convenience helper. F11 uses GetReminderCandidatesAsync with explicit bounds/cursor.
     internal async Task<IReadOnlyList<ExpiringContract>> ExpiringWithinAsync(LocalDate today, int days, CancellationToken ct)
     {
         if (days < 1) return [];
