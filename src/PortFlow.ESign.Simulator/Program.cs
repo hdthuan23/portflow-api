@@ -106,7 +106,7 @@ public sealed class SimulatorWorker(SimulatorStore store, IHttpClientFactory cli
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested) { try { await Tick(ct); } catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; } catch (Exception ex) { log.LogWarning("Simulator tick failed: {Type}", ex.GetType().Name); } await Task.Delay(1000, ct); }
+        while (!ct.IsCancellationRequested) { try { await Tick(ct); } catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; } catch (Exception ex) { log.LogWarning(ex, "Simulator tick failed: {Type}", ex.GetType().Name); } await Task.Delay(1000, ct); }
     }
     private async Task Tick(CancellationToken ct)
     {

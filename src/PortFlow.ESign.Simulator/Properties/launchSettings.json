@@ -3,7 +3,10 @@
     "dev": {
       "commandName": "Project",
       "launchBrowser": false,
-      "environmentVariables": { "ASPNETCORE_ENVIRONMENT": "dev" }
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "dev",
+        "PORTFLOW_PDF_FONT": "../Contract/PortFlow.Contract/Infrastructure/Pdf/Fonts/DejaVuSans.ttf"
+      }
     }
   }
 }
