@@ -19,6 +19,31 @@ public sealed class DbSession(NpgsqlDataSource dataSource, ILogger<DbSession> lo
 
     public bool InTransaction => Transaction is not null;
 
+    /// <summary>
+    /// SQL savepoint for an event consumer that must retain an intake issue after reverting its writes.
+    /// Discards after-commit callbacks for reverted outbox rows as well.
+    /// </summary>
+    public async Task<T> InSavepointAsync<T>(Func<CancellationToken, Task<T>> work, CancellationToken ct = default)
+    {
+        var transaction = Transaction ?? throw new InvalidOperationException("A savepoint requires an active transaction.");
+        var name = "pf_" + Guid.NewGuid().ToString("N");
+        var callbackCount = _afterCompletion.Count;
+        await transaction.SaveAsync(name, ct);
+        try
+        {
+            var result = await work(ct);
+            await transaction.ReleaseAsync(name, ct);
+            return result;
+        }
+        catch
+        {
+            await transaction.RollbackAsync(name, CancellationToken.None);
+            _afterCompletion.RemoveRange(callbackCount, _afterCompletion.Count - callbackCount);
+            await transaction.ReleaseAsync(name, CancellationToken.None);
+            throw;
+        }
+    }
+
     public async Task<NpgsqlConnection> OpenAsync(CancellationToken cancellationToken = default)
     {
         if (Connection.State != System.Data.ConnectionState.Open)

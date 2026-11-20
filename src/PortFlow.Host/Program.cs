@@ -1,10 +1,8 @@
-using PortFlow.Identity;
+using PortFlow.Billing;
 using PortFlow.Contract;
-using PortFlow.Contract.Api;
 using PortFlow.Customer;
+using PortFlow.Identity;
 using PortFlow.Pricing;
-using PortFlow.Pricing.Infrastructure;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using PortFlow.Shared;
 using PortFlow.Shared.Config;
 using PortFlow.Workflow;
@@ -22,11 +20,10 @@ builder.Configuration.AddLegacyEnvironmentVariables();
 builder.AddPortFlowShared();
 builder.AddPortFlowIdentity();
 builder.AddPortFlowCustomer();
-builder.Services.AddPriceListCustomerQueries();
 builder.AddPortFlowWorkflow();
-builder.Services.AddControllers().AddApplicationPart(typeof(CatalogController).Assembly);
-builder.Services.TryAddScoped<IContractServiceCatalog, ContractServiceCatalogAdapter>();
 builder.AddPortFlowContract();
+builder.AddPortFlowPricing();
+builder.AddPortFlowBilling();
 builder.AddPortFlowVolume();
 builder.AddPortFlowAudit();
 
