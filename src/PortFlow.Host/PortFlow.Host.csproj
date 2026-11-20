@@ -8,6 +8,12 @@
     <ProjectReference Include="..\Pricing\PortFlow.Pricing\PortFlow.Pricing.csproj" />
     <ProjectReference Include="..\Workflow\PortFlow.Workflow\PortFlow.Workflow.csproj" />
     <ProjectReference Include="..\ESign\PortFlow.ESign\PortFlow.ESign.csproj" />
+    <ProjectReference Include="..\Billing\PortFlow.Billing\PortFlow.Billing.csproj" />
+    <ProjectReference Include="..\Volume\PortFlow.Volume\PortFlow.Volume.csproj" />
+    <ProjectReference Include="..\Audit\PortFlow.Audit\PortFlow.Audit.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="../Notification/PortFlow.Notification/PortFlow.Notification.csproj" />
+  </ItemGroup>
 </Project>

@@ -4,9 +4,15 @@
     <Project Path="src/PortFlow.Host/PortFlow.Host.csproj" />
     <Project Path="src/PortFlow.Shared/PortFlow.Shared.csproj" />
   </Folder>
+  <Folder Name="/src/Billing/">
+    <Project Path="src/Billing/PortFlow.Billing/PortFlow.Billing.csproj" />
+  </Folder>
   <Folder Name="/src/Contract/">
     <Project Path="src/Contract/PortFlow.Contract.Api/PortFlow.Contract.Api.csproj" />
     <Project Path="src/Contract/PortFlow.Contract/PortFlow.Contract.csproj" />
+  </Folder>
+  <Folder Name="/src/Billing/">
+    <Project Path="src/Billing/PortFlow.Billing.Api/PortFlow.Billing.Api.csproj" />
   </Folder>
   <Folder Name="/src/Customer/">
     <Project Path="src/Customer/PortFlow.Customer.Api/PortFlow.Customer.Api.csproj" />
@@ -27,6 +33,9 @@
   <Folder Name="/src/Workflow/">
     <Project Path="src/Workflow/PortFlow.Workflow.Api/PortFlow.Workflow.Api.csproj" />
     <Project Path="src/Workflow/PortFlow.Workflow/PortFlow.Workflow.csproj" />
+  </Folder>
+  <Folder Name="/src/Notification/">
+    <Project Path="src/Notification/PortFlow.Notification/PortFlow.Notification.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/PortFlow.Tests/PortFlow.Tests.csproj" />

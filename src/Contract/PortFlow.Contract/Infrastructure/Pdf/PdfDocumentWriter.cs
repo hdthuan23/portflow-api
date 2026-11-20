@@ -1,0 +1,205 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Text.Json;
+using MigraDoc.DocumentObjectModel;
+using MigraDoc.DocumentObjectModel.Tables;
+using MigraDoc.Rendering;
+using NodaTime;
+using PdfSharp.Drawing;
+using PdfSharp.Fonts;
+using PortFlow.Shared.Config;
+
+namespace PortFlow.Contract.Infrastructure.Pdf;
+public sealed record PdfDocumentModel(string Title, string Number, IReadOnlyList<string> HeaderLines, IReadOnlyList<Party> Parties, IReadOnlyList<Section> Sections, IReadOnlyList<Signature> Signatures, string Footer, bool Draft, Instant IssuedAt);
+public sealed record Party(string Heading, IReadOnlyList<Row> Rows);
+public sealed record Row(string Label, string? Value);
+public sealed record Section(string Heading, IReadOnlyList<string> Paragraphs, Table? Table = null);
+public sealed record Table(IReadOnlyList<string> Headers, IReadOnlyList<IReadOnlyList<string>> Rows, IReadOnlyList<int> Widths);
+public sealed record Signature(string Heading, string? Name, string? Position);
+/// <summary>Cross-platform replacement for OpenPDF: embedded DejaVu fonts, A4, tables, footer, draft watermark.</summary>
+// F04-local rendering dependency; not an interface exposed to other modules.
+public interface IPdfDocumentWriter
+{
+    byte[] Write(PdfDocumentModel model);
+}
+
+public sealed class PdfDocumentWriter : IPdfDocumentWriter
+{
+    public const string Watermark = "DỰ THẢO – CHƯA CÓ HIỆU LỰC";
+    private static readonly object FontLock = new();
+    public PdfDocumentWriter()
+    {
+        lock (FontLock)
+        {
+            if (GlobalFontSettings.FontResolver is null)
+                GlobalFontSettings.FontResolver = new EmbeddedFonts();
+        }
+    }
+
+    public byte[] Write(PdfDocumentModel model)
+    {
+        var doc = new Document();
+        doc.Info.Title = model.Title + " " + model.Number;
+        var normal = doc.Styles[StyleNames.Normal]!;
+        normal.Font.Name = "DejaVu Sans";
+        normal.Font.Size = 10;
+        normal.ParagraphFormat.SpaceAfter = 2;
+        var section = doc.AddSection();
+        section.PageSetup.PageFormat = PageFormat.A4;
+        section.PageSetup.LeftMargin = 56;
+        section.PageSetup.RightMargin = 56;
+        section.PageSetup.TopMargin = 56;
+        section.PageSetup.BottomMargin = 64;
+        var nation = section.AddParagraph("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM");
+        nation.Format.Alignment = ParagraphAlignment.Center;
+        nation.Format.Font.Bold = true;
+        nation.Format.Font.Size = 11;
+        var motto = section.AddParagraph("Độc lập – Tự do – Hạnh phúc");
+        motto.Format.Alignment = ParagraphAlignment.Center;
+        motto.Format.Font.Bold = true;
+        motto.Format.SpaceAfter = 18;
+        var title = section.AddParagraph(model.Title);
+        title.Format.Alignment = ParagraphAlignment.Center;
+        title.Format.Font.Bold = true;
+        title.Format.Font.Size = 16;
+        section.AddParagraph("Số: " + model.Number).Format.Alignment = ParagraphAlignment.Center;
+        foreach (var h in model.HeaderLines)
+        {
+            var p = section.AddParagraph(h);
+            p.Format.Alignment = ParagraphAlignment.Center;
+            p.Format.Font.Size = 9;
+            p.Format.Font.Color = Colors.Gray;
+        }
+
+        void Heading(string h)
+        {
+            var p = section.AddParagraph(h);
+            p.Format.Font.Bold = true;
+            p.Format.Font.Size = 11;
+            p.Format.SpaceBefore = 14;
+            p.Format.SpaceAfter = 4;
+            p.Format.KeepWithNext = true;
+        }
+
+        foreach (var party in model.Parties)
+        {
+            Heading(party.Heading);
+            var t = section.AddTable();
+            t.AddColumn(135);
+            t.AddColumn(348);
+            foreach (var row in party.Rows)
+            {
+                var r = t.AddRow();
+                r.Cells[0].AddParagraph(row.Label).Format.Font.Color = Colors.Gray;
+                r.Cells[1].AddParagraph(Blank(row.Value));
+            }
+        }
+
+        foreach (var item in model.Sections)
+        {
+            Heading(item.Heading);
+            foreach (var text in item.Paragraphs)
+                section.AddParagraph(text);
+            if (item.Table is { } table)
+            {
+                var t = section.AddTable();
+                t.Borders.Width = 0.5;
+                t.Borders.Color = Color.FromRgb(214, 219, 226);
+                var sum = table.Widths.Sum();
+                foreach (var w in table.Widths)
+                    t.AddColumn(483d * w / sum);
+                var h = t.AddRow();
+                h.HeadingFormat = true;
+                h.Format.Font.Bold = true;
+                h.Format.Font.Size = 9;
+                h.Shading.Color = Color.FromRgb(238, 242, 247);
+                for (int i = 0; i < table.Headers.Count; i++)
+                    h.Cells[i].AddParagraph(table.Headers[i]);
+                foreach (var values in table.Rows)
+                {
+                    var r = t.AddRow();
+                    r.Format.Font.Size = 9;
+                    for (int i = 0; i < values.Count; i++)
+                        r.Cells[i].AddParagraph(Blank(values[i]));
+                }
+            }
+        }
+
+        var signatures = section.AddTable();
+        foreach (var _ in model.Signatures)
+            signatures.AddColumn(483d / Math.Max(1, model.Signatures.Count));
+        if (model.Signatures.Count > 0)
+        {
+            var r = signatures.AddRow();
+            for (int i = 0; i < model.Signatures.Count; i++)
+            {
+                var s = model.Signatures[i];
+                var p = r.Cells[i].AddParagraph(s.Heading);
+                p.Format.SpaceBefore = 28;
+                p.Format.Alignment = ParagraphAlignment.Center;
+                p.Format.Font.Bold = true;
+                p = r.Cells[i].AddParagraph("(Ký, ghi rõ họ tên)\n\n\n\n\n" + Blank(s.Name) + "\n" + Blank(s.Position));
+                p.Format.Alignment = ParagraphAlignment.Center;
+            }
+        }
+
+        var footer = section.Footers.Primary.AddParagraph();
+        footer.Format.Font.Size = 8;
+        footer.Format.Font.Color = Colors.Gray;
+        footer.Format.TabStops.AddTabStop(483, TabAlignment.Right);
+        footer.AddText(model.Footer + "\tTrang ");
+        footer.AddPageField();
+        var renderer = new PdfDocumentRenderer
+        {
+            Document = doc
+        };
+        renderer.RenderDocument();
+        var pdf = renderer.PdfDocument;
+        pdf.Info.CreationDate = model.IssuedAt.ToDateTimeUtc();
+        pdf.Info.ModificationDate = model.IssuedAt.ToDateTimeUtc();
+        pdf.Info.Creator = "PortFlow";
+        if (model.Draft)
+        {
+            foreach (var page in pdf.Pages)
+            {
+                using var gfx = XGraphics.FromPdfPage(page, PdfSharp.Drawing.XGraphicsPdfPageOptions.Prepend);
+                var state = gfx.Save();
+                gfx.TranslateTransform(page.Width.Point / 2, page.Height.Point / 2);
+                gfx.RotateTransform(-45);
+                gfx.DrawString(Watermark, new XFont("DejaVu Sans", 34, XFontStyleEx.Bold), new XSolidBrush(XColor.FromArgb(31, 180, 30, 30)), new XPoint(0, 0), XStringFormats.Center);
+                gfx.Restore(state);
+            }
+        }
+
+        using var output = new MemoryStream();
+        pdf.Save(output, false);
+        return Normalize(output.ToArray(), model);
+    }
+
+    private static string Blank(string? s) => string.IsNullOrWhiteSpace(s) ? "—" : s;
+    private static byte[] Normalize(byte[] bytes, PdfDocumentModel model)
+    {
+        // Equal-length replacements preserve xref offsets; make repeated renders stable despite random PDF IDs/font prefixes.
+        var text = Encoding.Latin1.GetString(bytes);
+        var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(model, JsonConfig.Options)));
+        text = Regex.Replace(text, @"/ID\s*\[\s*<([A-Fa-f0-9]+)>\s*<([A-Fa-f0-9]+)>\s*\]", m => Regex.Replace(m.Value, @"<[A-Fa-f0-9]+>", n => "<" + string.Concat(Enumerable.Repeat(hash, (n.Length - 2 + hash.Length - 1) / hash.Length))[..(n.Length - 2)] + ">"));
+        text = Regex.Replace(text, @"[A-Z]{6}\+(DejaVu(?:Sans(?:-Bold)?|#20Sans(?:,Bold)?))", m => (m.Groups[1].Value.EndsWith("Bold") ? "PFBOLD" : "PFREGU") + "+" + m.Groups[1].Value);
+        text = Regex.Replace(text, @"uuid:[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}", "uuid:" + new Guid(Convert.FromHexString(hash[..32])).ToString());
+        return Encoding.Latin1.GetBytes(text);
+    }
+
+    private sealed class EmbeddedFonts : IFontResolver
+    {
+        public FontResolverInfo ResolveTypeface(string familyName, bool bold, bool italic) => new(bold ? "PortFlow.Bold" : "PortFlow.Regular", false, italic);
+        public byte[] GetFont(string faceName)
+        {
+            var a = typeof(PdfDocumentWriter).Assembly;
+            var suffix = faceName.EndsWith("Bold") ? "DejaVuSans-Bold.ttf" : "DejaVuSans.ttf";
+            using var stream = a.GetManifestResourceStream(a.GetManifestResourceNames().Single(n => n.EndsWith(suffix)))!;
+            using var output = new MemoryStream();
+            stream.CopyTo(output);
+            return output.ToArray();
+        }
+    }
+}

@@ -13,7 +13,7 @@ using RabbitMQ.Client.Events;
 namespace PortFlow.Shared.Messaging;
 
 /// <summary>
-/// Chạy các listener đã đăng ký khi <c>Portflow:Rabbit:Listener:AutoStartup=true</c> (profile worker/dev).
+/// AutoStartup=true runs all registered listeners; otherwise only Listener.EnabledQueues are started.
 /// Lỗi → thử lại trong bộ nhớ (mặc định 4 lần, 1s×3, tối đa 60s) rồi reject không requeue → vào <c>&lt;queue&gt;.dlq</c>.
 /// </summary>
 internal sealed class RabbitListenerHostedService(
@@ -29,11 +29,7 @@ internal sealed class RabbitListenerHostedService(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!options.Value.Rabbit.Listener.AutoStartup)
-        {
-            return;
-        }
-        foreach (var registration in registrations)
+        foreach (var registration in registrations.Where(r => options.Value.Rabbit.Listener.ShouldStart(r.Queue)))
         {
             await StartAsync(registration, stoppingToken);
         }

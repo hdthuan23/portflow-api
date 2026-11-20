@@ -12,13 +12,16 @@ public static class EntityFrameworkSetup
     /// Đăng ký DbContext của một module trên kết nối của <see cref="DbSession"/> (chung transaction với phần còn lại),
     /// đặt tên cột snake_case và dùng NodaTime. Schema do Flyway quản lý – không dùng EF migration.
     /// </summary>
-    public static IServiceCollection AddPortFlowDbContext<TContext>(this IServiceCollection services)
+    public static IServiceCollection AddPortFlowDbContext<TContext>(this IServiceCollection services, bool includeModuleInterceptors = true)
         where TContext : DbContext
     {
-        services.AddDbContext<TContext>((sp, options) => options
-            .UseNpgsql(sp.GetRequiredService<DbSession>().Connection, npgsql => npgsql.UseNodaTime())
-            .UseSnakeCaseNamingConvention()
-            .AddInterceptors(sp.GetRequiredService<DbSessionInterceptor>()));
+        services.AddDbContext<TContext>((sp, options) =>
+        {
+            options.UseNpgsql(sp.GetRequiredService<DbSession>().Connection, npgsql => npgsql.UseNodaTime())
+                .UseSnakeCaseNamingConvention()
+                .AddInterceptors(sp.GetRequiredService<DbSessionInterceptor>());
+            if (includeModuleInterceptors) options.AddInterceptors(sp.GetServices<ISaveChangesInterceptor>());
+        });
         return services;
     }
 
