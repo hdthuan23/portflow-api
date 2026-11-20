@@ -9,6 +9,8 @@ using PortFlow.Pricing;
 using PortFlow.Shared;
 using PortFlow.Shared.Config;
 using PortFlow.Workflow;
+using PortFlow.Volume;
+using PortFlow.Audit;
 
 // Profile = môi trường ASP.NET: api (mặc định) | worker | dev | test (= SPRING_PROFILES_ACTIVE của bản Java).
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -26,8 +28,12 @@ builder.Services.AddPriceListCustomerQueries();
 builder.AddPortFlowWorkflow();
 builder.AddPortFlowBilling();
 builder.AddPortFlowCustomer();
+builder.AddPortFlowWorkflow();
 builder.AddPortFlowContract();
 builder.AddPortFlowPricing();
+builder.AddPortFlowBilling();
+builder.AddPortFlowVolume();
+builder.AddPortFlowAudit();
 
 var app = builder.Build();
 app.UsePortFlowShared();

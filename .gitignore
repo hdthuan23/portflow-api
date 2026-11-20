@@ -480,3 +480,11 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Local planning backups and intermediate Jira synchronization snapshots.
+# Keep current backlog, mappings, review documents and final sync results tracked.
+/docs/backlog/replan-5-sprints/PREVIOUS-*
+/docs/backlog/replan-5-sprints/*-SHEET-ORIGINAL.tsv
+/docs/backlog/replan-5-sprints/BEFORE-SUBMISSION-CLEANUP-SPRINT-BACKLOG.tsv
+/docs/backlog/replan-5-sprints/F04-PLAN-SUMMARY.json
+/docs/backlog/jira-sync/*.json
