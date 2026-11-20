@@ -18,7 +18,7 @@ public sealed class ContractTarget
     public IReadOnlyList<ContractService> Services { get; set; } = [];
 }
 
-public interface IContractQuery
+public partial interface IContractQuery
 {
     Task<IReadOnlyList<ContractTarget>> SearchAsync(string? q, Guid? department, CancellationToken ct = default);
 

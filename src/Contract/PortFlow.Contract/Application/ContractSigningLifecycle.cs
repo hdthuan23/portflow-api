@@ -11,7 +11,7 @@ using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Time;
 namespace PortFlow.Contract.Application;
 
-// Internal F04 implementation; the public F08 SPI/query/adapter still needs owner agreement.
+// F04 evidence checks; the F08 bridge supplies persisted session evidence through its public API.
 internal enum SigningPhase { PendingSend, InProgress, PendingManualRetry, Signed, Failed, Cancelled, Expired }
 internal sealed record SigningEvidence(Guid SessionId, SigningPhase Phase, string OriginalHash,
     string? SignedHash = null, Guid? SignedFileId = null, Instant? SignedAt = null);
@@ -45,11 +45,14 @@ internal sealed class ContractSigningLifecycle(ContractDbContext db, ContractAcc
         c.BeginSigning(clock.Now());
         await db.SaveChangesAsync(t);
     }, ct);
-    // Mirrors the existing F08 design: callback has no sessionId, so latest-session evidence must identify it.
-    internal Task SignedAsync(Guid id, string signedHash, Guid signedFileId, CancellationToken ct = default) => tx.ExecuteAsync(async t =>
+    // Retained for existing internal callers; the public F08 callback always carries the session ID.
+    internal Task SignedAsync(Guid id, string signedHash, Guid signedFileId, CancellationToken ct = default) => CompleteAsync(id, null, signedHash, signedFileId, ct);
+    internal Task SignedAsync(Guid id, Guid sessionId, string signedHash, Guid signedFileId, CancellationToken ct = default) => CompleteAsync(id, sessionId, signedHash, signedFileId, ct);
+    private Task CompleteAsync(Guid id, Guid? sessionId, string signedHash, Guid signedFileId, CancellationToken ct) => tx.ExecuteAsync(async t =>
     {
         var c = await access.ContractForUpdateAsync(null, id, t);
         var latest = await Latest(id, t);
+        if (sessionId is not null && latest.SessionId != sessionId) return; // A callback from an older attempt cannot overwrite a retry.
         if (latest.Phase != SigningPhase.Signed || latest.SignedFileId != signedFileId || !HashEquals(latest.SignedHash, signedHash)) throw Invalid("Callback is not the current signed session result");
         if (c.Status is ContractStatus.CANCELLED or ContractStatus.EXPIRED) return; // F08 keeps the signing evidence, never resurrect F04.
         if (c.Status is not (ContractStatus.APPROVED or ContractStatus.ACTIVE)) throw Invalid("Contract cannot accept a signing result");

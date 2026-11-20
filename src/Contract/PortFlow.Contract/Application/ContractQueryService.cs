@@ -12,8 +12,12 @@ using PortFlow.Shared.Time;
 
 namespace PortFlow.Contract.Application;
 
-public sealed class ContractQueryService(ContractDbContext db, ContractReadRepository reads, IBusinessClock clock, ContractCustomerQuery customerReads) : IContractQuery
+public sealed class ContractQueryService(ContractDbContext db, ContractReadRepository reads, IBusinessClock clock, ContractCustomerQuery customerReads, ContractTargetQuery targets) : IContractQuery
 {
+    public Task<IReadOnlyList<ContractTarget>> SearchAsync(string? q, Guid? department, CancellationToken ct = default) => targets.SearchAsync(q, department, ct);
+    public Task<ContractTarget?> FindAsync(Guid id, CancellationToken ct = default) => targets.FindAsync(id, ct);
+    public Task<ContractTarget?> TermsAtAsync(Guid id, LocalDate at, CancellationToken ct = default) => targets.TermsAtAsync(id, at, ct);
+
     public Task<ContractReminderCandidatesPage> GetReminderCandidatesAsync(LocalDate businessDate,
         LocalDate effectiveToFromInclusive, LocalDate effectiveToToInclusive,
         Guid? afterContractId = null, int limit = 100, CancellationToken ct = default) =>

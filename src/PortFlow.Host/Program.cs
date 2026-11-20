@@ -4,8 +4,6 @@ using PortFlow.Billing;
 using PortFlow.Contract;
 using PortFlow.Customer;
 using PortFlow.Identity;
-using PortFlow.Customer;
-using PortFlow.Contract.Infrastructure;
 using PortFlow.Pricing.Infrastructure;
 using PortFlow.Pricing;
 using PortFlow.Shared;
@@ -26,21 +24,14 @@ builder.Configuration.AddLegacyEnvironmentVariables();
 builder.AddPortFlowShared();
 builder.AddPortFlowIdentity();
 builder.AddPortFlowCustomer();
-builder.Services.AddContractCustomerQueries();
 builder.Services.AddPriceListCustomerQueries();
 builder.AddPortFlowWorkflow();
 // Enable after the owning document modules register their signing handlers/renderers.
 var esignEnabled = builder.Configuration.GetValue<bool>("Portflow:ESign:Enabled");
 if (esignEnabled) builder.AddPortFlowESign();
 
-var app = builder.Build();
-app.UsePortFlowShared();
-if (esignEnabled) app.UseRateLimiter();
 var serveApi = builder.Configuration.GetValue("Portflow:Api:Enabled", true);
 builder.Services.AddPortFlowNotifications(serveApi);
-builder.AddPortFlowBilling();
-builder.AddPortFlowCustomer();
-builder.AddPortFlowWorkflow();
 builder.AddPortFlowContract();
 builder.AddPortFlowPricing();
 builder.AddPortFlowBilling();
@@ -49,6 +40,7 @@ builder.AddPortFlowAudit();
 
 var app = builder.Build();
 app.UsePortFlowShared();
+if (esignEnabled) app.UseRateLimiter();
 if (serveApi) app.MapHub<NotificationHub>(NotificationHub.Path, options => options.CloseOnAuthenticationExpiration = true);
 app.Run();
 

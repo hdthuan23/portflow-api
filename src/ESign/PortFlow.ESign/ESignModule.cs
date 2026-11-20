@@ -22,6 +22,12 @@ public static class ESignModule
     {
         var services = builder.Services;
         services.AddOptions<SigningOptions>().BindConfiguration("Portflow:ESign")
+            // Array binding appends to initialized defaults. An explicit list must replace them.
+            .Configure(o =>
+            {
+                var configured = builder.Configuration.GetSection("Portflow:ESign:DocumentTypes").Get<string[]>();
+                if (configured is not null) o.DocumentTypes = configured;
+            })
             .Validate(o => o.Provider == "simulator" && Uri.TryCreate(o.BaseUrl, UriKind.Absolute, out _) && o.MaxAttempts is >= 1 and <= 20
                 && o.DocumentTypes.Length > 0 && o.DocumentTypes.All(t => !string.IsNullOrWhiteSpace(t))
                 && o.DocumentTypes.Distinct().Count() == o.DocumentTypes.Length

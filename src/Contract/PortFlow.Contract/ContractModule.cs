@@ -1,13 +1,21 @@
-using Dapper;
-
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
-using NodaTime;
-
 using PortFlow.Contract.Api;
+using PortFlow.Contract.Application;
+using PortFlow.Contract.Domain;
+using PortFlow.Contract.Infrastructure;
+using PortFlow.Contract.Infrastructure.Pdf;
+using PortFlow.Customer.Api;
+using PortFlow.Customer.Api.Events;
+using PortFlow.ESign.Api;
+using PortFlow.Identity.Api;
+using PortFlow.Shared.Attachment;
+using PortFlow.Shared.Outbox;
 using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Scheduling;
+using PortFlow.Workflow.Api;
 
 namespace PortFlow.Contract;
 
@@ -15,85 +23,46 @@ public static class ContractModule
 {
     public static WebApplicationBuilder AddPortFlowContract(this WebApplicationBuilder builder)
     {
-        builder.Services.AddScoped<IContractQuery, ContractQuery>();
-        builder.Services.AddScoped<IPriceAddendumQuery, PriceAddendumService>();
-        builder.Services.AddScheduledJob<PriceAddendumLifecycleJob>();
+        var s = builder.Services;
+        s.AddPortFlowDbContext<ContractDbContext>();
+        s.AddSingleton<IConstraintErrorMapping, ContractConstraintErrorMapping>();
+        s.AddSingleton(new ExtensionPolicy(builder.Configuration.GetValue("Portflow:Contract:Extension:MaxDaysBeforeExpiry", 90), builder.Configuration.GetValue("Portflow:Contract:Extension:MaxDaysAfterExpiry", 30)));
+        s.AddScoped<ContractAccess>();
+        s.AddScoped<ServiceCodeChecker>();
+        s.AddScoped<ContractReadRepository>();
+        s.AddScoped<ContractNumberGenerator>();
+        s.AddScoped<ContractCommandService>();
+        s.AddScoped<AddendumCommandService>();
+        s.AddScoped<AddendumApplier>();
+        s.AddScoped<AddendumRules>();
+        s.AddScoped<ContractTimeline>();
+        s.AddScoped<ContractSubmissionPolicy>();
+        s.AddScoped<ISubmitRequirementsSource, IdentitySubmitRequirementsAdapter>();
+        s.AddScoped<ContractSigningLifecycle>();
+        s.AddScoped<ContractSignerResolver>();
+        s.AddScoped<IContractSigningSessions, ESignContractSessions>();
+        s.AddScoped<ISignableDocumentHandler, ContractSigningHandler>();
+        s.AddScoped<ContractViewService>();
+        s.AddScoped<ContractDocumentService>();
+        s.AddSingleton<PdfDocumentWriter>();
+        s.AddSingleton<IPdfDocumentWriter>(sp => sp.GetRequiredService<PdfDocumentWriter>());
+        s.AddScoped<IContractQuery, ContractQueryService>();
+        s.AddScoped<ContractTargetQuery>();
+        s.AddScoped<IPriceAddendumQuery, PriceAddendumService>();
+        s.AddScheduledJob<PriceAddendumLifecycleJob>();
+        s.AddScoped<IContractLifecycleService, ContractLifecycleService>();
+        s.AddScoped<IApprovableDocumentHandler, ContractApprovalHandler>();
+        s.AddScoped<IApprovableDocumentHandler, AddendumApprovalHandler>();
+        s.AddScoped<IAttachmentAccessPolicy, ContractAttachmentPolicy>();
+        s.AddScoped<IAttachmentAccessPolicy, AddendumAttachmentPolicy>();
+        s.AddScoped<IScopeResolver, ContractScopeResolver>();
+        s.AddScoped<IScopeResolver, AddendumScopeResolver>();
+        s.AddScoped<IDocumentRenderer, ContractPdfRenderer>();
+        s.AddScoped<IDocumentRenderer, AddendumPdfRenderer>();
+        s.AddContractCustomerQueries();
+        s.AddDomainEventListener<CustomerSuspended, CustomerSuspendedListener>();
+        s.AddScheduledJob<ContractLifecycleJob>();
+        s.AddControllers().AddApplicationPart(typeof(ContractModule).Assembly);
         return builder;
-    }
-}
-
-internal sealed class ContractQuery(DbSession session) : IContractQuery
-{
-    private const string Select = @"
-        SELECT id, number, title, customer_id AS CustomerId, status,
-               effective_from AS EffectiveFrom, effective_to AS EffectiveTo,
-               owner_department_id AS OwnerDepartmentId
-        FROM contract.contract";
-
-    public async Task<IReadOnlyList<ContractTarget>> SearchAsync(string? q, Guid? department, CancellationToken ct = default)
-    {
-        var conn = await session.OpenAsync(ct);
-        var rows = await conn.QueryAsync<ContractTarget>(new CommandDefinition($@"
-            {Select}
-            WHERE (@department::uuid IS NULL OR owner_department_id = @department)
-              AND (number ILIKE @search OR title ILIKE @search)
-            ORDER BY number DESC
-            LIMIT 20",
-            new { department, search = $"%{q}%" },
-            session.Transaction,
-            cancellationToken: ct));
-        return rows.ToList();
-    }
-
-    public async Task<ContractTarget?> FindAsync(Guid id, CancellationToken ct = default)
-    {
-        var conn = await session.OpenAsync(ct);
-        var result = await conn.QuerySingleOrDefaultAsync<ContractTarget>(new CommandDefinition(
-            $"{Select} WHERE id = @id",
-            new { id },
-            session.Transaction,
-            cancellationToken: ct));
-
-        if (result is not null)
-        {
-            result.Services = (await conn.QueryAsync<ContractService>(new CommandDefinition(
-                "SELECT service_code AS ServiceCode, mandatory FROM contract.contract_service WHERE contract_id = @id ORDER BY service_code",
-                new { id },
-                session.Transaction,
-                cancellationToken: ct))).ToList();
-        }
-        return result;
-    }
-
-    public async Task<ContractTarget?> TermsAtAsync(Guid id, LocalDate at, CancellationToken ct = default)
-    {
-        var contract = await FindAsync(id, ct);
-        if (contract is null)
-            return null;
-
-        var conn = await session.OpenAsync(ct);
-        var ends = await conn.QueryAsync<LocalDate>(new CommandDefinition(@"
-            SELECT effective_to
-            FROM contract.contract_terms
-            WHERE contract_id = @id AND valid_from <= @at
-            ORDER BY valid_from DESC, created_at DESC, id DESC
-            LIMIT 1",
-            new { id, at },
-            session.Transaction,
-            cancellationToken: ct));
-        if (ends.FirstOrDefault() != default)
-            contract.EffectiveTo = ends.First();
-
-        // Service additions are visible only from their effective date.
-        contract.Services = (await conn.QueryAsync<ContractService>(new CommandDefinition(@"
-            SELECT service_code AS ServiceCode, mandatory
-            FROM contract.contract_service
-            WHERE contract_id = @id AND (valid_from IS NULL OR valid_from <= @at)
-            ORDER BY service_code",
-            new { id, at },
-            session.Transaction,
-            cancellationToken: ct))).ToList();
-
-        return contract;
     }
 }

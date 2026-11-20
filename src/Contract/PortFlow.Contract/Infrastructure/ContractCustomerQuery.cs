@@ -3,7 +3,6 @@ using Dapper;
 using Microsoft.Extensions.DependencyInjection;
 
 using PortFlow.Contract.Api;
-using PortFlow.Customer.Api;
 using PortFlow.Identity.Api;
 using PortFlow.Shared.Domain;
 using PortFlow.Shared.Persistence;
@@ -14,7 +13,7 @@ using PortFlow.Shared.Web;
 namespace PortFlow.Contract.Infrastructure;
 
 /// <summary>F04 read API for Customer 360°. Owns all access to the contract schema.</summary>
-public sealed class ContractCustomerQuery(DbSession session, IDataScopeQuery scopes, IBusinessClock clock) : IContractQuery
+public sealed class ContractCustomerQuery(DbSession session, IDataScopeQuery scopes, IBusinessClock clock)
 {
     private const string Columns = "id, number, title, status, effective_from AS EffectiveFrom, effective_to AS EffectiveTo";
     private const string Where = "customer_id = @customerId AND (@department IS NULL OR owner_department_id = @department)";
@@ -72,22 +71,8 @@ public sealed class ContractCustomerQuery(DbSession session, IDataScopeQuery sco
     private sealed record StatusCount(string Status, long Count);
 }
 
-/// <summary>F04 create/submit handlers must invoke this inside their write transaction. Existing-contract billing must not use it.</summary>
-public sealed class ContractCustomerGuard(ICustomerQuery customers)
-{
-    public async Task EnsureCanCreateOrSubmitAsync(Guid customerId, CancellationToken ct = default)
-    {
-        try { await customers.EnsureCanSignNewContractAsync(customerId, ct); }
-        catch (DomainException ex) when (ex.Code.Code == "CUS_SUSPENDED")
-        {
-            throw new DomainException(new ErrorCode("CTR_CUSTOMER_NOT_ACTIVE", System.Net.HttpStatusCode.Conflict,
-                "Customer is not active"));
-        }
-    }
-}
-
 public static class ContractCustomerQueriesRegistration
 {
     public static IServiceCollection AddContractCustomerQueries(this IServiceCollection services) =>
-        services.AddScoped<IContractQuery, ContractCustomerQuery>().AddScoped<ContractCustomerGuard>();
+        services.AddScoped<ContractCustomerQuery>().AddScoped<ContractCustomerGuard>();
 }
