@@ -1,7 +1,11 @@
+using PortFlow.Billing;
+using PortFlow.Contract;
+using PortFlow.Customer;
 using PortFlow.Identity;
 using PortFlow.Customer;
 using PortFlow.Contract.Infrastructure;
 using PortFlow.Pricing.Infrastructure;
+using PortFlow.Pricing;
 using PortFlow.Shared;
 using PortFlow.Shared.Config;
 using PortFlow.Workflow;
@@ -20,6 +24,10 @@ builder.AddPortFlowCustomer();
 builder.Services.AddContractCustomerQueries();
 builder.Services.AddPriceListCustomerQueries();
 builder.AddPortFlowWorkflow();
+builder.AddPortFlowBilling();
+builder.AddPortFlowCustomer();
+builder.AddPortFlowContract();
+builder.AddPortFlowPricing();
 
 var app = builder.Build();
 app.UsePortFlowShared();

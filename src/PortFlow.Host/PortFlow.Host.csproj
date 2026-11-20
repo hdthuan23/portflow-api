@@ -8,6 +8,7 @@
     <ProjectReference Include="..\Pricing\PortFlow.Pricing\PortFlow.Pricing.csproj" />
     <ProjectReference Include="..\Workflow\PortFlow.Workflow\PortFlow.Workflow.csproj" />
     <ProjectReference Include="..\ESign\PortFlow.ESign\PortFlow.ESign.csproj" />
+    <ProjectReference Include="..\Billing\PortFlow.Billing\PortFlow.Billing.csproj" />
   </ItemGroup>
 
 </Project>
