@@ -2,7 +2,7 @@ namespace PortFlow.Customer.Api;
 
 public sealed record CustomerTarget(Guid Id, string Code, string Name, string Status, Guid OwnerDepartmentId);
 
-public interface ICustomerQuery
+public partial interface ICustomerQuery
 {
     Task<IReadOnlyList<CustomerTarget>> SearchAsync(string? q, Guid? department, CancellationToken ct = default);
 

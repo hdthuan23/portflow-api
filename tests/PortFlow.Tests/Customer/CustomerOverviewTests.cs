@@ -50,6 +50,46 @@ public sealed class CustomerOverviewTests
         Assert.Equal(3, response.PaymentSheets!.Total);
         Assert.Equal(1000m, response.PaymentSheets.OutstandingTotal!.Amount);
         Assert.Contains("Hợp đồng HD-EXPIRING hết hạn trong 25 ngày", response.Warnings);
+        var alert = Assert.Single(response.Alerts!);
+        Assert.Equal("CONTRACT_EXPIRING", alert.Code);
+        Assert.Equal("CONTRACT", alert.DocumentType);
+        Assert.Equal(response.Contracts.ExpiringSoon[0].Id, alert.DocumentId);
+        Assert.Equal("HD-EXPIRING", alert.Reference);
+        Assert.Equal(new LocalDate(2026, 11, 12), alert.DueDate);
+        Assert.Equal(25, alert.DaysLeft);
+    }
+
+    [Theory]
+    [InlineData(16, 59, 1)]
+    [InlineData(17, 0, 0)]
+    public async Task Expiration_uses_business_date_across_local_midnight(int hour, int minute, int expectedDays)
+    {
+        var id = Guid.NewGuid();
+        _contracts.OverviewByCustomerAsync(_customer.Id, _actor, Arg.Any<CancellationToken>()).Returns(
+            new CustomerContracts(1, new Dictionary<string, long> { ["ACTIVE"] = 1 }, [],
+                [new(id, "HD-MIDNIGHT", "Test", "ACTIVE", new(2026, 1, 1), new(2026, 10, 19))]));
+        await using var provider = Provider();
+        var query = new CustomerOverviewQuery(_access, provider.GetRequiredService<IServiceScopeFactory>(),
+            new FixedClock(Instant.FromUtc(2026, 10, 18, hour, minute)), Options.Create(new CustomerOverviewOptions()),
+            NullLogger<CustomerOverviewQuery>.Instance);
+
+        var response = await query.GetAsync(_customer.Id, _actor, default);
+
+        var alert = Assert.Single(response.Alerts!);
+        Assert.Equal(id, alert.DocumentId);
+        Assert.Equal(expectedDays, alert.DaysLeft);
+        Assert.Contains($"Hợp đồng HD-MIDNIGHT hết hạn trong {expectedDays} ngày", response.Warnings);
+    }
+
+    [Fact]
+    public async Task Forbidden_contract_branch_does_not_disclose_alerts()
+    {
+        _actor.Permissions.Returns(new HashSet<string>());
+        await using var provider = Provider();
+        var response = await Query(provider).GetAsync(_customer.Id, _actor, default);
+        Assert.Empty(response.Alerts!);
+        Assert.Contains("contracts: FORBIDDEN", response.Warnings);
+        await _contracts.DidNotReceive().OverviewByCustomerAsync(Arg.Any<Guid>(), Arg.Any<ICurrentUser>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -139,9 +179,9 @@ public sealed class CustomerOverviewTests
             Options.Create(new CustomerOverviewOptions { BranchTimeout = timeout ?? TimeSpan.FromSeconds(2) }),
             NullLogger<CustomerOverviewQuery>.Instance);
 
-    private sealed class FixedClock : IBusinessClock
+    private sealed class FixedClock(Instant? now = null) : IBusinessClock
     {
-        public Instant Now() => CustomerOverviewTests.Now;
+        public Instant Now() => now ?? CustomerOverviewTests.Now;
         public DateTimeZone Zone => IBusinessClock.DefaultZone;
     }
     private sealed class ScopeMarker { public Guid Id { get; } = Guid.NewGuid(); }

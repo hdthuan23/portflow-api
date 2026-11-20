@@ -3,7 +3,7 @@ using NodaTime;
 namespace PortFlow.Customer.Api;
 
 /// <summary>Internal module contract. Callers must authorize their own operation before using these lookups.</summary>
-public interface ICustomerQuery
+public partial interface ICustomerQuery
 {
     Task<bool> ExistsAsync(Guid customerId, CancellationToken ct = default);
     Task<bool> IsActiveAsync(Guid customerId, CancellationToken ct = default);
@@ -16,7 +16,11 @@ public interface ICustomerQuery
 }
 
 public sealed record CustomerSummary(Guid Id, string Code, string Name, string TaxCode, string Status,
-    Guid OwnerDepartmentId);
+    Guid OwnerDepartmentId, string? Address = null, string? RepresentativeName = null,
+    string? RepresentativePosition = null)
+{
+    public bool Active => Status == "ACTIVE";
+}
 
 public sealed record CustomerRepresentative(string? FullName, string? Position);
 public sealed record CustomerContact(string? Name, string? Email, string? Phone, string? Role, bool Primary);

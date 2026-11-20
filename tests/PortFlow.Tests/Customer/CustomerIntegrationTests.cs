@@ -18,6 +18,51 @@ public sealed class CustomerIntegrationTests(IntegrationFixture fixture) : Custo
     private static string Tax() => Random.Shared.NextInt64(1000000000, 9999999999).ToString();
 
     [Fact]
+    public async Task Public_query_resolves_lookup_summary_and_transactional_guard_together()
+    {
+        var customer = await CreateAsync(Tax());
+        var id = customer.GetProperty("id").GetGuid();
+        var code = customer.GetProperty("code").GetString()!;
+        await ExecuteAsync("UPDATE customer.customer SET address='Customer address' WHERE id=@id", new { id });
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        Assert.Single(scope.ServiceProvider.GetServices<ICustomerQuery>());
+        var query = scope.ServiceProvider.GetRequiredService<ICustomerQuery>();
+        var summary = await query.GetSummaryAsync(id);
+        Assert.NotNull(summary);
+        Assert.Equal("Customer address", summary.Address);
+        Assert.Equal("Representative", summary.RepresentativeName);
+        Assert.Equal("Director", summary.RepresentativePosition);
+        Assert.True(summary.Active);
+        Assert.Equal(id, (await query.FindAsync(id))!.Id);
+        Assert.Equal(id, Assert.Single(await query.SearchAsync(code, SeedUser.DEPT_KD)).Id);
+        Assert.Empty(await query.SearchAsync(code, SeedUser.DEPT_PC));
+        Assert.Null(await query.FindAsync(Guid.NewGuid()));
+        Assert.Null(await query.GetSummaryAsync(Guid.NewGuid()));
+        var tx = scope.ServiceProvider.GetRequiredService<ITransactionRunner>();
+        await tx.ExecuteAsync(ct => query.EnsureCanSignNewContractAsync(id, ct));
+
+        await ExecuteAsync("UPDATE customer.customer SET status='SUSPENDED',status_reason='Pending reconciliation' WHERE id=@id", new { id });
+        Assert.Empty(await query.SearchAsync(code, SeedUser.DEPT_KD));
+        Assert.Equal("SUSPENDED", (await query.FindAsync(id))!.Status);
+        var error = await Assert.ThrowsAsync<DomainException>(() => tx.ExecuteAsync(ct => query.EnsureCanSignNewContractAsync(id, ct)));
+        Assert.Equal("CUS_SUSPENDED", error.Code.Code);
+    }
+
+    [Fact]
+    public async Task Summary_reads_legacy_customer_without_optional_pdf_fields()
+    {
+        var customer = await CreateAsync(Tax());
+        var id = customer.GetProperty("id").GetGuid();
+        await ExecuteAsync("UPDATE customer.customer SET address=NULL,representative='{}'::jsonb WHERE id=@id", new { id });
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        var summary = await scope.ServiceProvider.GetRequiredService<ICustomerQuery>().GetSummaryAsync(id);
+        Assert.NotNull(summary);
+        Assert.Null(summary.Address);
+        Assert.Null(summary.RepresentativeName);
+        Assert.Null(summary.RepresentativePosition);
+    }
+
+    [Fact]
     public async Task Create_normalizes_tax_code_generates_code_and_persists_snapshots_and_outbox()
     {
         var tax = Tax();

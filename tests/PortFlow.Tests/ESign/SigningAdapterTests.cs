@@ -10,6 +10,23 @@ namespace PortFlow.Tests.ESign;
 
 public class SigningAdapterTests
 {
+    [Fact]
+    public void Pdf_only_renderer_does_not_require_a_signing_handler_or_enable_signing()
+    {
+        var handler = Substitute.For<ISignableDocumentHandler>();
+        handler.DocumentType.Returns("CONTRACT");
+        var contract = Substitute.For<IDocumentRenderer>();
+        contract.DocumentType.Returns("CONTRACT");
+        var addendum = Substitute.For<IDocumentRenderer>();
+        addendum.DocumentType.Returns("ADDENDUM");
+        var registry = new SigningHandlers([handler], [contract, addendum]);
+
+        registry.Validate(["CONTRACT"]);
+        Assert.Same(contract, registry.Renderer("CONTRACT"));
+        Assert.Equal("SIG_DOCUMENT_TYPE_UNSUPPORTED", Assert.Throws<DomainException>(() => registry.Get("ADDENDUM")).Code.Code);
+        Assert.Throws<InvalidOperationException>(() => registry.Validate(["CONTRACT", "ADDENDUM"]));
+    }
+
     [Fact] public void Missing_configured_handler_fails_startup_even_when_other_handlers_match()
     {
         var handler=Substitute.For<ISignableDocumentHandler>();handler.DocumentType.Returns("CONTRACT");

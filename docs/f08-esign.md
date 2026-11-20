@@ -28,6 +28,21 @@ services.AddScoped<IDocumentRenderer, YourDocumentRenderer>();
 
 `Portflow:ESign:DocumentTypes` mặc định `["CONTRACT","PAYMENT_SHEET"]`. Cấu hình đúng các loại đã tích hợp. Startup fail-fast nếu thiếu handler/renderer, không âm thầm nhận hồ sơ không hỗ trợ.
 
+Renderer chỉ phục vụ PDF (ví dụ `ADDENDUM`) có thể đăng ký mà không có signing handler.
+Mỗi signing handler vẫn phải có renderer tương ứng; thêm renderer không tự bật ký cho loại hồ sơ đó.
+
+API renderer dùng một kiểu `RenderedDocument(FileName, ContentType, Content, Draft)` với `Sha256` tính từ chính bytes.
+Constructor `(byte[] content, string fileName)` tương thích consumer F08, mặc định PDF và `Draft=false`.
+Module hồ sơ phải trả bản đã duyệt bất biến khi gửi ký, không dùng preview nháp.
+
+Adapter bằng chứng phiên ký của module hồ sơ có thể gọi `ISigningService.LatestAsync(documentType, documentId, actor)`.
+API kiểm quyền đọc qua handler khi actor không phải system, và dùng chung `DbSession`/transaction với callback.
+Kết quả gồm ID phiên/hồ sơ, trạng thái, `FileId`/`FileSha256` của bản gốc, `SignedFileId`/`SignedFileSha256` của bản ký,
+và `SignedAt`: thời điểm F08 ghi nhận transition `SIGNED` đã áp dụng trong timeline.
+Webhook trùng/không áp dụng không đổi thời điểm này; phiên cũ thiếu transition có `SignedAt=null`, không suy đoán từ `CreatedAt`.
+Đây là thời điểm ghi nhận của hệ thống, không phải timestamp chứng thực của nhà cung cấp.
+F04 sở hữu việc đối chiếu hash gốc với artifact/revision đã duyệt và binding session; F08 không tự cập nhật revision hay kích hoạt hợp đồng.
+
 Khi đã có adapter, đặt `Portflow__ESign__Enabled=true`, cấu hình `BaseUrl`, `ApiKey`, `WebhookSecret`, `CallbackUrl`, bật jobs trên worker và chạy migration. Không bật cờ này trên master trống adapter.
 
 ## API F08

@@ -6,10 +6,6 @@ using PortFlow.Customer.Infrastructure;
 using PortFlow.Identity.Api;
 using Dapper;
 
-using Microsoft.AspNetCore.Builder;
-using Microsoft.Extensions.DependencyInjection;
-
-using PortFlow.Customer.Api;
 using PortFlow.Shared.Persistence;
 
 namespace PortFlow.Customer;
@@ -27,6 +23,7 @@ public static class CustomerModule
         services.AddScoped<ICustomerAccess, CustomerAccess>();
         services.AddScoped<CustomerService>();
         services.AddScoped<CustomerQueryService>();
+        services.AddScoped<CustomerQuery>();
         services.AddScoped<ICustomerQuery>(sp => sp.GetRequiredService<CustomerQueryService>());
         services.AddScoped<IScopeResolver>(sp => sp.GetRequiredService<CustomerQueryService>());
         services.AddScoped<CustomerOverviewQuery>();
@@ -37,12 +34,7 @@ public static class CustomerModule
         return builder;
     }
 }
-        builder.Services.AddScoped<ICustomerQuery, CustomerQuery>();
-        return builder;
-    }
-}
-
-internal sealed class CustomerQuery(DbSession session) : ICustomerQuery
+public sealed class CustomerQuery(DbSession session)
 {
     public async Task<IReadOnlyList<CustomerTarget>> SearchAsync(string? q, Guid? department, CancellationToken ct = default)
     {

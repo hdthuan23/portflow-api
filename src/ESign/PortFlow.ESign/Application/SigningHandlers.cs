@@ -13,7 +13,8 @@ public sealed class SigningHandlers(IEnumerable<ISignableDocumentHandler> handle
         ?? throw SigningRules.Error("SIG_RENDERER_UNAVAILABLE", System.Net.HttpStatusCode.ServiceUnavailable);
     public void Validate(IEnumerable<string>? requiredDocumentTypes = null)
     {
-        if (!handlers.Keys.Order().SequenceEqual(renderers.Keys.Order()))
+        // PDF-only renderers (for example ADDENDUM) do not opt a document into signing.
+        if (handlers.Keys.Any(type => !renderers.ContainsKey(type)))
             throw new InvalidOperationException("Every signing handler requires exactly one matching document renderer");
         foreach (var type in requiredDocumentTypes ?? [])
             if (!handlers.ContainsKey(type)) throw new InvalidOperationException($"Missing signing handler/renderer for configured document type {type}");

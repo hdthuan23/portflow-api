@@ -5,9 +5,11 @@ using PortFlow.Shared.Persistence;
 
 namespace PortFlow.Customer.Application;
 
-public sealed class CustomerQueryService(CustomerReadRepository read, ITransactionRunner transactions)
+public sealed class CustomerQueryService(CustomerReadRepository read, ITransactionRunner transactions, CustomerQuery targets)
     : ICustomerQuery, IScopeResolver
 {
+    public Task<IReadOnlyList<CustomerTarget>> SearchAsync(string? q, Guid? department, CancellationToken ct = default) => targets.SearchAsync(q, department, ct);
+    public Task<CustomerTarget?> FindAsync(Guid id, CancellationToken ct = default) => targets.FindAsync(id, ct);
     public string ResourceType => "CUSTOMER";
     public async Task<bool> ExistsAsync(Guid customerId, CancellationToken ct = default) =>
         await GetSummaryAsync(customerId, ct) is not null;

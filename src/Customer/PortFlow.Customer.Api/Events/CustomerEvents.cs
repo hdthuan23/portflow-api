@@ -13,7 +13,7 @@ public sealed record CustomerUpdated(EventMetadata Metadata, Guid CustomerId, IR
 
 [Externalized("portflow.events::customer.suspended")]
 public sealed record CustomerSuspended(EventMetadata Metadata, Guid CustomerId, string Code, string Reason,
-    CustomerSnapshot Before, CustomerSnapshot After) : IDomainEvent;
+    CustomerSnapshot? Before = null, CustomerSnapshot? After = null) : IDomainEvent;
 
 [Externalized("portflow.events::customer.reactivated")]
 public sealed record CustomerReactivated(EventMetadata Metadata, Guid CustomerId, string Reason,
