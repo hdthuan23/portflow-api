@@ -17,9 +17,8 @@ public sealed class CustomerOverviewOptions
 {
     public TimeSpan BranchTimeout { get; set; } = TimeSpan.FromSeconds(2);
 }
-public sealed record CustomerOverviewAlert(string Code, string DocumentType, Guid DocumentId, string Reference, LocalDate DueDate, long DaysLeft);
 public sealed record CustomerOverview(CustomerSnapshot Customer, CustomerContracts? Contracts,
-    CustomerPriceLists? PriceLists, CustomerPaymentSheets? PaymentSheets, IReadOnlyList<string> Warnings, IReadOnlyList<CustomerOverviewAlert>? Alerts = null);
+    CustomerPriceLists? PriceLists, CustomerPaymentSheets? PaymentSheets, IReadOnlyList<string> Warnings);
 
 /// <summary>Each branch gets a separate DI scope/DbSession. Actor is passed explicitly, never inferred as SystemUser.</summary>
 public sealed class CustomerOverviewQuery(ICustomerAccess access, IServiceScopeFactory scopes, IBusinessClock clock,
@@ -41,10 +40,7 @@ public sealed class CustomerOverviewQuery(ICustomerAccess access, IServiceScopeF
         if (contracts.Result.Value is { } summary)
             warnings.AddRange(summary.ExpiringSoon.Select(c =>
                 $"Hợp đồng {c.Number} hết hạn trong {Period.Between(clock.Today(), c.EffectiveTo, PeriodUnits.Days).Days} ngày"));
-        var alerts = contracts.Result.Value?.ExpiringSoon.Select(c => new CustomerOverviewAlert(
-            "CONTRACT_EXPIRING", "CONTRACT", c.Id, c.Number, c.EffectiveTo,
-            Period.Between(clock.Today(), c.EffectiveTo, PeriodUnits.Days).Days)).ToList() ?? [];
-        return new(customer, contracts.Result.Value, prices.Result.Value, payments.Result.Value, warnings, alerts);
+        return new(customer, contracts.Result.Value, prices.Result.Value, payments.Result.Value, warnings);
     }
 
     private async Task<BranchResult<T>> BranchAsync<TQuery, T>(ICurrentUser actor, string permission, string name,

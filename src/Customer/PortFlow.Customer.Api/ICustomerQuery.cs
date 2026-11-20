@@ -16,11 +16,7 @@ public interface ICustomerQuery
 }
 
 public sealed record CustomerSummary(Guid Id, string Code, string Name, string TaxCode, string Status,
-    Guid OwnerDepartmentId, string? Address = null, string? RepresentativeName = null,
-    string? RepresentativePosition = null)
-{
-    public bool Active => Status == "ACTIVE";
-}
+    Guid OwnerDepartmentId);
 
 public sealed record CustomerRepresentative(string? FullName, string? Position);
 public sealed record CustomerContact(string? Name, string? Email, string? Phone, string? Role, bool Primary);

@@ -102,9 +102,7 @@ public sealed class CustomerReadRepository(DbSession session)
         if (keys.Length == 0) return new Dictionary<Guid, CustomerSummary>();
         var connection = await session.OpenAsync(ct);
         var rows = await connection.QueryAsync<CustomerSummary>(new CommandDefinition(
-            "SELECT id, code, name, tax_code AS TaxCode, status, owner_department_id AS OwnerDepartmentId, address, "
-            + "representative->>'fullName' AS RepresentativeName, representative->>'position' AS RepresentativePosition "
-            + "FROM customer.customer WHERE id = ANY(@keys)",
+            "SELECT id, code, name, tax_code AS TaxCode, status, owner_department_id AS OwnerDepartmentId FROM customer.customer WHERE id = ANY(@keys)",
             new { keys }, session.Transaction, cancellationToken: ct));
         return rows.ToDictionary(c => c.Id);
     }

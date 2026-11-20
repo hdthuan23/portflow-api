@@ -9,7 +9,7 @@ public sealed record CustomerContract(Guid Id, string Number, string Title, stri
 public sealed record CustomerContracts(long Total, IReadOnlyDictionary<string, long> ByStatus,
     IReadOnlyList<CustomerContract> Items, IReadOnlyList<CustomerContract> ExpiringSoon);
 
-public partial interface IContractQuery
+public interface IContractQuery
 {
     Task<CustomerContracts> OverviewByCustomerAsync(Guid customerId, ICurrentUser actor, CancellationToken ct = default);
     Task<PageResponse<CustomerContract>> ListByCustomerAsync(Guid customerId, ICurrentUser actor, int page, int size, CancellationToken ct = default);
