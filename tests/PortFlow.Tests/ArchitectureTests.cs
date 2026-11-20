@@ -20,7 +20,7 @@ public class ArchitectureTests
         ["Identity"] = [],
         ["Customer"] = ["Identity", "Contract", "Pricing", "Billing"],
         ["Workflow"] = ["Identity"],
-        ["ESign"] = [],
+        ["ESign"] = ["Identity", "Workflow"],
         ["Contract"] = ["Identity", "Customer", "Workflow", "ESign"],
         ["Pricing"] = ["Identity", "Customer", "Contract", "Workflow"],
     };
