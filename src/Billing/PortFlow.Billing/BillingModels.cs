@@ -72,7 +72,11 @@ public sealed class LineRow
     public Guid? AdjustsLineId { get; set; }
 }
 
-public sealed record SheetDetail(SheetRow Sheet, IReadOnlyList<LineRow> Lines);
+public sealed record SheetDetail(SheetRow Sheet, IReadOnlyList<LineRow> Lines)
+{
+    public string? ContractNumber { get; init; }
+    public string? CustomerName { get; init; }
+}
 public sealed record EditBillingLine(decimal Delta, string Reason, long ExpectedVersion);
 public sealed record BillingVersion(long ExpectedVersion);
 public sealed record BillingCorrection(long ExpectedVersion, string Reason);

@@ -24,9 +24,16 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
     public Task<PageResponse<SheetRow>> ListAsync(string? status, int page, int size, CancellationToken ct) =>
         store.ListAsync(status, Math.Max(0, page), Math.Clamp(size, 1, 100), ct);
 
-    public async Task<SheetDetail> DetailAsync(Guid id, CancellationToken ct) =>
-        new(await store.FindAsync(id, ct) ?? throw new DomainException(BillingError.NotFound),
-            await store.LinesAsync(id, ct));
+    public async Task<SheetDetail> DetailAsync(Guid id, CancellationToken ct)
+    {
+        var sheet = await store.FindAsync(id, ct) ?? throw new DomainException(BillingError.NotFound);
+        var contract = await store.ContractAsync(sheet.ContractId, ct);
+        return new(sheet, await store.LinesAsync(id, ct))
+        {
+            ContractNumber = contract?.Number,
+            CustomerName = await store.CustomerNameAsync(sheet.CustomerId, ct)
+        };
+    }
 
     public Task<IReadOnlyList<LineRow>> PreviewAsync(Guid contractId, Guid periodId, CancellationToken ct) =>
         tx.ExecuteAsync(async token => (IReadOnlyList<LineRow>)await PrepareAsync(contractId, periodId, null, token), ct);
