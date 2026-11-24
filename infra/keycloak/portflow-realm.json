@@ -234,7 +234,30 @@
         }
       ],
       "realmRoles": [
-        "OPERATIONS",
+        "OPERATIONS"
+      ]
+    },
+    {
+      "id": "0192f0a1-0000-7000-8000-000000000010",
+      "username": "opslead",
+      "firstName": "Trần Đình",
+      "lastName": "Trọng",
+      "email": "trong.td@abc.vn",
+      "enabled": true,
+      "emailVerified": true,
+      "attributes": {
+        "department": [
+          "KT"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "Portflow@123",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
         "OPERATIONS_LEAD"
       ]
     },
