@@ -18,7 +18,8 @@ public sealed class PricingNotifications(
     PricingStore db,
     IUserDirectory users,
     ICurrentUserProvider current,
-    ITransactionRunner tx) : IDomainEventListener<IPriceListEvent>
+    ITransactionRunner tx,
+    PriceListExpiryRecipients expiryRecipients) : IDomainEventListener<IPriceListEvent>
 {
     private sealed record NoticeTarget(Guid Id, string Code, string Name, int ListVersion, Guid? ScopeId, Guid? OwnerDepartmentId, Guid? CreatedBy);
 
@@ -36,14 +37,9 @@ public sealed class PricingNotifications(
         if (p is null)
             return;
 
-        var recipients = new HashSet<Guid>();
-        if (p.CreatedBy is { } owner)
-            recipients.Add(owner);
-        if (p.OwnerDepartmentId is { } dept && e is PriceListExpiringSoon)
-        {
-            var managers = await users.FindActiveByRoleInDepartmentAsync("SALES_MANAGER", dept, cancellationToken);
-            recipients.UnionWith(managers.Select(u => u.Id));
-        }
+        IReadOnlyList<Guid> recipients = e is PriceListExpiringSoon
+            ? await expiryRecipients.ResolveAsync(p.CreatedBy, p.OwnerDepartmentId, cancellationToken)
+            : p.CreatedBy is { } owner ? [owner] : [];
 
         var (title, body) = e switch
         {

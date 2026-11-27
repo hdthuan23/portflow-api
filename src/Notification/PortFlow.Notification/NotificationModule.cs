@@ -8,6 +8,7 @@ using PortFlow.Notification.Infrastructure;
 using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Outbox;
 using PortFlow.Workflow.Api.Events;
+using PortFlow.Pricing.Api;
 using PortFlow.Notification.Application;
 
 namespace PortFlow.Notification;
@@ -23,6 +24,7 @@ public static class NotificationModule
         services.AddDomainEventListener<DocumentApproved, DocumentApprovedNotificationHandler>();
         services.AddDomainEventListener<DocumentRejected, DocumentRejectedNotificationHandler>();
         services.AddDomainEventListener<RevisionRequested, RevisionRequestedNotificationHandler>();
+        services.AddDomainEventListener<PriceListExpiryNotificationRequested, PriceListExpiryNotificationHandler>();
         services.AddConsumerQueue(NotificationRealtimeConsumer.Queue, "notification.created");
         if (serveApi)
         {

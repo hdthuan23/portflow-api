@@ -2,6 +2,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../PortFlow.Shared/PortFlow.Shared.csproj" />
+    <ProjectReference Include="../../Pricing/PortFlow.Pricing.Api/PortFlow.Pricing.Api.csproj" />
     <ProjectReference Include="../../Workflow/PortFlow.Workflow.Api/PortFlow.Workflow.Api.csproj" />
   </ItemGroup>
   <ItemGroup>
