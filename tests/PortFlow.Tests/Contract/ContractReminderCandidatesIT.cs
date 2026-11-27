@@ -1,7 +1,10 @@
+using Dapper;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using NodaTime;
 using PortFlow.Contract.Api;
 using PortFlow.Shared.Domain;
+using PortFlow.Shared.Persistence;
 using PortFlow.Tests.Support;
 using PortFlow.Tests.Support.Security;
 
@@ -105,5 +108,134 @@ public sealed class ContractReminderCandidatesIT(IntegrationFixture fixture) : I
             Assert.Equal("SYS_VALIDATION", (await Assert.ThrowsAsync<DomainException>(() => Window(day, limit: limit))).Code.Code);
         await Assert.ThrowsAsync<DomainException>(() => Query(day, day.PlusDays(2), day.PlusDays(1)));
         Assert.Empty((await Query(day, day, day)).Items);
+    }
+
+    [Fact]
+    public async Task RevalidationReturnsSameEligibleCandidateAndCanReuseScope()
+    {
+        var day = new LocalDate(2075, 1, 10);
+        var id = await Seed(day, 15, owner: SeedUser.SALESMGR.Id);
+        var expected = Assert.Single((await Window(day)).Items);
+        var publications = await CountAsync("SELECT count(*) FROM shared.event_publication");
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        var query = scope.ServiceProvider.GetRequiredService<IContractQuery>();
+        var tx = scope.ServiceProvider.GetRequiredService<ITransactionRunner>();
+
+        Assert.Equal(expected, await tx.ExecuteAsync(ct => query.RevalidateReminderCandidateForUpdateAsync(id, day, ct)));
+        Assert.Equal(expected, await tx.ExecuteAsync(ct => query.RevalidateReminderCandidateForUpdateAsync(id, day, ct)));
+        Assert.Equal(expected, Assert.Single((await query.GetReminderCandidatesAsync(day, day, day.PlusDays(30))).Items));
+        Assert.Equal(publications, await CountAsync("SELECT count(*) FROM shared.event_publication"));
+    }
+
+    [Theory]
+    [InlineData("CANCELLED", true, true, 15)]
+    [InlineData("EXPIRED", true, true, 15)]
+    [InlineData("ACTIVE", false, true, 15)]
+    [InlineData("ACTIVE", true, false, 15)]
+    [InlineData("ACTIVE", true, true, 0)]
+    [InlineData("ACTIVE", true, true, 31)]
+    public async Task RevalidationReturnsNullForIneligibleContract(string status, bool signed, bool period, int daysLeft)
+    {
+        var day = new LocalDate(2076, 1, 10);
+        var id = await Seed(day, daysLeft, status, period, signed: signed);
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        var query = scope.ServiceProvider.GetRequiredService<IContractQuery>();
+        var tx = scope.ServiceProvider.GetRequiredService<ITransactionRunner>();
+
+        Assert.Null(await tx.ExecuteAsync(ct => query.RevalidateReminderCandidateForUpdateAsync(id, day, ct)));
+    }
+
+    [Fact]
+    public async Task RevalidationReturnsNullWhenMissingAndRequiresCallerTransaction()
+    {
+        var day = new LocalDate(2077, 1, 10);
+        var id = Guid.NewGuid();
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        var query = scope.ServiceProvider.GetRequiredService<IContractQuery>();
+        var tx = scope.ServiceProvider.GetRequiredService<ITransactionRunner>();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => query.RevalidateReminderCandidateForUpdateAsync(id, day));
+        Assert.Null(await tx.ExecuteAsync(ct => query.RevalidateReminderCandidateForUpdateAsync(id, day, ct)));
+    }
+
+    [Fact]
+    public async Task RevalidationWaitsForConcurrentRenewalAndReadsCommittedExpiry()
+    {
+        var day = new LocalDate(2078, 1, 10);
+        var id = await Seed(day, 15);
+        Assert.Equal(15, Assert.Single((await Window(day)).Items).DaysLeft);
+        await using var dataSource = Fixture.NewDataSource();
+        await using var writer = await dataSource.OpenConnectionAsync();
+        await using var writerTx = await writer.BeginTransactionAsync();
+        var renewedExpiry = day.PlusDays(30);
+        await writer.ExecuteAsync("UPDATE contract.contract SET effective_to=@end WHERE id=@id",
+            new { id, end = renewedExpiry.ToDateTimeUnspecified() }, writerTx);
+
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        var query = scope.ServiceProvider.GetRequiredService<IContractQuery>();
+        var tx = scope.ServiceProvider.GetRequiredService<ITransactionRunner>();
+        var session = scope.ServiceProvider.GetRequiredService<DbSession>();
+        var reader = await session.OpenAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var read = tx.ExecuteAsync(ct => query.RevalidateReminderCandidateForUpdateAsync(id, day, ct), timeout.Token);
+        try
+        {
+            await Eventually.UntilAsync(() => ScalarAsync<bool>(
+                "SELECT @writerPid = ANY(pg_blocking_pids(@readerPid))",
+                new { writerPid = writer.ProcessID, readerPid = reader.ProcessID }), TimeSpan.FromSeconds(5));
+            Assert.False(read.IsCompleted);
+            await writerTx.CommitAsync(timeout.Token);
+            var candidate = Assert.IsType<ContractReminderCandidate>(await read);
+            Assert.Equal(renewedExpiry, candidate.EffectiveTo);
+            Assert.Equal(30, candidate.DaysLeft);
+            Assert.False(session.InTransaction);
+        }
+        finally
+        {
+            await timeout.CancelAsync();
+            if (!read.IsCompleted)
+                await Task.WhenAny(read, Task.Delay(TimeSpan.FromSeconds(5)));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevalidationHoldsLockUntilCommitOrRollback(bool rollback)
+    {
+        var day = new LocalDate(2079, 1, 10);
+        var id = await Seed(day, 15);
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        var query = scope.ServiceProvider.GetRequiredService<IContractQuery>();
+        var tx = scope.ServiceProvider.GetRequiredService<ITransactionRunner>();
+        var session = scope.ServiceProvider.GetRequiredService<DbSession>();
+        var lockedByRevalidation = await Seed(day, 7);
+        var rollbackSignal = new InvalidOperationException("Force rollback");
+
+        Task RevalidateAndProbe() => tx.ExecuteAsync(async ct =>
+        {
+            var connection = await session.OpenAsync(ct);
+            await connection.ExecuteAsync("UPDATE contract.contract SET effective_to=@end WHERE id=@id",
+                new { id, end = day.PlusDays(30).ToDateTimeUnspecified() }, session.Transaction);
+            var candidate = Assert.IsType<ContractReminderCandidate>(
+                await query.RevalidateReminderCandidateForUpdateAsync(id, day, ct));
+            Assert.Equal(30, candidate.DaysLeft);
+            // Probe a separate candidate whose row lock was acquired only by revalidation.
+            Assert.NotNull(await query.RevalidateReminderCandidateForUpdateAsync(lockedByRevalidation, day, ct));
+            var error = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(
+                "SELECT id FROM contract.contract WHERE id=@id FOR NO KEY UPDATE NOWAIT", new { id = lockedByRevalidation }));
+            Assert.Equal("55P03", error.SqlState);
+            if (rollback)
+                throw rollbackSignal;
+        });
+
+        if (rollback)
+            Assert.Same(rollbackSignal, await Assert.ThrowsAsync<InvalidOperationException>(RevalidateAndProbe));
+        else
+            await RevalidateAndProbe();
+
+        await ExecuteAsync("SELECT id FROM contract.contract WHERE id=@id FOR NO KEY UPDATE NOWAIT", new { id = lockedByRevalidation });
+        Assert.Equal(rollback ? day.PlusDays(15).ToDateTimeUnspecified() : day.PlusDays(30).ToDateTimeUnspecified(),
+            await ScalarAsync<DateTime>("SELECT effective_to FROM contract.contract WHERE id=@id", new { id }));
     }
 }
