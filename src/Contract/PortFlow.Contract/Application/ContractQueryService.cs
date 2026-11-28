@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 using NodaTime;
 
@@ -6,13 +7,14 @@ using PortFlow.Contract.Api;
 using PortFlow.Contract.Domain;
 using PortFlow.Contract.Infrastructure;
 using PortFlow.Shared.Domain;
+using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Security;
 using PortFlow.Shared.Web;
 using PortFlow.Shared.Time;
 
 namespace PortFlow.Contract.Application;
 
-public sealed class ContractQueryService(ContractDbContext db, ContractReadRepository reads, IBusinessClock clock, ContractCustomerQuery customerReads, ContractTargetQuery targets) : IContractQuery
+public sealed class ContractQueryService(ContractDbContext db, ContractReadRepository reads, IBusinessClock clock, ContractCustomerQuery customerReads, ContractTargetQuery targets, ContractAccess access, DbSession session, ITransactionRunner tx) : IContractQuery
 {
     public Task<IReadOnlyList<ContractTarget>> SearchAsync(string? q, Guid? department, CancellationToken ct = default) => targets.SearchAsync(q, department, ct);
     public Task<ContractTarget?> FindAsync(Guid id, CancellationToken ct = default) => targets.FindAsync(id, ct);
@@ -22,9 +24,26 @@ public sealed class ContractQueryService(ContractDbContext db, ContractReadRepos
         LocalDate effectiveToFromInclusive, LocalDate effectiveToToInclusive,
         Guid? afterContractId = null, int limit = 100, CancellationToken ct = default) =>
         reads.ReminderCandidatesAsync(businessDate, effectiveToFromInclusive, effectiveToToInclusive, afterContractId, limit, ct);
+
+    public async Task<ContractReminderCandidate?> RevalidateReminderCandidateForUpdateAsync(Guid contractId,
+        LocalDate businessDate, CancellationToken ct = default)
+    {
+        tx.RequireTransaction();
+        await access.LockContractAsync(contractId, ct);
+
+        // EF enlists automatically on SaveChanges, but this operation only reads.
+        // Disposing the EF wrapper detaches this context without ending the caller's transaction.
+        await using var enlistment = ReferenceEquals(db.Database.CurrentTransaction?.GetDbTransaction(), session.Transaction)
+            ? null
+            : await db.Database.UseTransactionAsync(session.Transaction, ct);
+        return await reads.ReminderCandidateAsync(contractId, businessDate, ct);
+    }
+
     public Task<CustomerContracts> OverviewByCustomerAsync(Guid id, ICurrentUser actor, CancellationToken ct = default) => customerReads.OverviewByCustomerAsync(id, actor, ct);
     public Task<PageResponse<CustomerContract>> ListByCustomerAsync(Guid id, ICurrentUser actor, int page, int size, CancellationToken ct = default) => customerReads.ListByCustomerAsync(id, actor, page, size, ct);
     public Task<IReadOnlyList<Guid>> IdsByCustomerAsync(Guid id, ICurrentUser actor, CancellationToken ct = default) => customerReads.IdsByCustomerAsync(id, actor, ct);
+    public Task<ContractNotificationRecipient?> GetNotificationRecipientAsync(Guid contractId, CancellationToken ct = default) =>
+        reads.NotificationRecipientAsync(contractId, ct);
     public Task<ContractSummary?> GetSummaryAsync(Guid id, CancellationToken ct = default) => reads.SummaryAsync(id, ct);
     internal async Task<IReadOnlyList<ContractActivePeriod>> EffectivePeriodsAsync(Guid id, LocalDate from, LocalDate to, CancellationToken ct = default)
     {

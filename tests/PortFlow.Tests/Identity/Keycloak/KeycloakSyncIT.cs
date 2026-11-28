@@ -13,8 +13,12 @@ public class KeycloakSyncIT(KeycloakFixture fixture) : KeycloakIntegrationTest(f
         await SyncNowAsync();
         Assert.Equal("MANUAL", await ScalarAsync<string>("SELECT sync_source FROM identity.app_user WHERE id = @id",
             new { id = SeedUser.OPS01.Id }));
-        Assert.Equal(["OPERATIONS", "OPERATIONS_LEAD"], await ListAsync<string>(
+        Assert.Equal(["OPERATIONS"], await ListAsync<string>(
             "SELECT role_code FROM identity.user_role WHERE user_id = @id ORDER BY role_code", new { id = SeedUser.OPS01.Id }));
+        Assert.Equal(["OPERATIONS_LEAD"], await ListAsync<string>("""
+            SELECT ur.role_code FROM identity.user_role ur
+            JOIN identity.app_user u ON u.id = ur.user_id WHERE u.username = 'opslead'
+            """));
         Assert.Equal(0, await CountAsync("SELECT count(*) FROM identity.app_user WHERE username LIKE 'service-account-%'"));
     }
 

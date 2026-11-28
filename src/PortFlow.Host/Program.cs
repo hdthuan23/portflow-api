@@ -1,5 +1,6 @@
 using PortFlow.Notification;
 using PortFlow.Notification.Realtime;
+using PortFlow.Host.F11;
 using PortFlow.Billing;
 using PortFlow.Contract;
 using PortFlow.Customer;
@@ -8,6 +9,7 @@ using PortFlow.Pricing.Infrastructure;
 using PortFlow.Pricing;
 using PortFlow.Shared;
 using PortFlow.Shared.Config;
+using PortFlow.Shared.Scheduling;
 using PortFlow.Workflow;
 using PortFlow.ESign;
 using PortFlow.Volume;
@@ -37,6 +39,12 @@ builder.AddPortFlowPricing();
 builder.AddPortFlowBilling();
 builder.AddPortFlowVolume();
 builder.AddPortFlowAudit();
+
+if (!serveApi && builder.Configuration.GetValue<bool>("Portflow:Jobs:Enabled"))
+{
+    builder.Services.AddScoped<IContractReminderWriter, ContractReminderWriter>();
+    builder.Services.AddScheduledJob<ContractReminderJob>();
+}
 
 var app = builder.Build();
 app.UsePortFlowShared();

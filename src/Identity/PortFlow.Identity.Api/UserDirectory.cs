@@ -9,6 +9,12 @@ public interface IUserDirectory
 
     Task<IReadOnlyList<UserRef>> FindActiveByRoleAsync(string roleCode, CancellationToken ct = default);
 
+    /// <summary>Tra quyền hiệu lực trên bản sao F01, độc lập với điều kiện phòng ban để đăng nhập.</summary>
+    Task<IReadOnlyList<Guid>> FindActiveUserIdsByPermissionAsync(string permissionCode, CancellationToken ct = default);
+
+    /// <summary>Tra quyền trên bản sao F01 và chỉ lấy user đã có phòng ban hợp lệ.</summary>
+    Task<IReadOnlyList<Guid>> FindProvisionedActiveUserIdsByPermissionAsync(string permissionCode, CancellationToken ct = default);
+
     Task<IReadOnlyList<UserRef>> FindActiveByRoleInDepartmentAsync(string roleCode, Guid departmentId,
         CancellationToken ct = default);
 
