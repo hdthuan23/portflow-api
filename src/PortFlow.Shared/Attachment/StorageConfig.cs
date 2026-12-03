@@ -18,7 +18,14 @@ internal static class StorageConfig
                 .WithCredentials(storage.AccessKey, storage.SecretKey)
                 .WithSSL(endpoint.Scheme == Uri.UriSchemeHttps)
                 .Build();
-            return new MinioObjectStorage(client, storage.Bucket, sp.GetRequiredService<ILogger<MinioObjectStorage>>());
+            var publicUri = string.IsNullOrWhiteSpace(storage.PublicEndpoint) ? endpoint : new Uri(storage.PublicEndpoint);
+            var signer = new MinioClient()
+                .WithEndpoint(publicUri.Host, publicUri.Port)
+                .WithCredentials(storage.AccessKey, storage.SecretKey)
+                .WithSSL(publicUri.Scheme == Uri.UriSchemeHttps)
+                .WithRegion("us-east-1")
+                .Build();
+            return new MinioObjectStorage(client, signer, storage.Bucket, sp.GetRequiredService<ILogger<MinioObjectStorage>>());
         });
         services.AddScoped(sp => new DefaultAttachmentService(
             sp.GetRequiredService<Persistence.DbSession>(),

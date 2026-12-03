@@ -104,6 +104,9 @@ public sealed class PortFlowOptions
     {
         public string Endpoint { get; set; } = "http://localhost:9000";
 
+        /// <summary>URL MinIO mà trình duyệt truy cập được (dùng ký presigned URL). Rỗng = dùng Endpoint.</summary>
+        public string PublicEndpoint { get; set; } = "";
+
         public string AccessKey { get; set; } = "portflow";
 
         public string SecretKey { get; set; } = "portflow-secret";

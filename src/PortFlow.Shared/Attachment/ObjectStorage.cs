@@ -17,7 +17,7 @@ internal interface IObjectStorage
 
 internal sealed class StorageException(string message, Exception inner) : Exception(message, inner);
 
-internal sealed class MinioObjectStorage(IMinioClient client, string bucket, ILogger<MinioObjectStorage> log)
+internal sealed class MinioObjectStorage(IMinioClient client, IMinioClient signer, string bucket, ILogger<MinioObjectStorage> log)
     : IObjectStorage
 {
     private volatile bool _bucketReady;
@@ -56,7 +56,7 @@ internal sealed class MinioObjectStorage(IMinioClient client, string bucket, ILo
     {
         try
         {
-            var url = await client.PresignedGetObjectAsync(new PresignedGetObjectArgs()
+            var url = await signer.PresignedGetObjectAsync(new PresignedGetObjectArgs()
                 .WithBucket(bucket)
                 .WithObject(key)
                 .WithExpiry((int)ttl.TotalSeconds));

@@ -2,7 +2,18 @@
 #   docker compose up -d                 → hạ tầng: postgres, rabbitmq, minio + flyway migrate (chạy app từ IDE với profile dev)
 #   docker compose --profile app up -d   → thêm api + worker (build từ Dockerfile)
 #   docker compose --profile auth up -d  → thêm keycloak (F01, realm infra/keycloak/portflow-realm.json)
-# esign-simulator (F08) sẽ thêm khi port module đó.
+# esign-simulator (F08): profile "app" cùng api/worker; api + worker bật Portflow:ESign (giống appsettings.dev.json nhưng trỏ theo tên service).
+x-esign-env: &esign-env
+  Portflow__ESign__Enabled: "true"
+  Portflow__ESign__Provider: simulator
+  Portflow__ESign__DocumentTypes__0: CONTRACT
+  Portflow__ESign__DocumentTypes__1: PAYMENT_SHEET
+  Portflow__ESign__BaseUrl: http://esign-simulator:8090
+  Portflow__ESign__ApiKey: portflow-local-simulator-key
+  Portflow__ESign__WebhookSecret: portflow-local-webhook-secret-development-only
+  Portflow__ESign__CallbackUrl: http://api:8080/api/v1/webhooks/esign
+  Portflow__ESign__StoragePublicUrl: http://localhost:9000
+
 services:
   postgres:
     # postgres 17 + extension pgvector (F12)
@@ -102,6 +113,8 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/portflow
       RABBITMQ_HOST: rabbitmq
       MINIO_ENDPOINT: http://minio:9000
+      Portflow__Storage__PublicEndpoint: http://localhost:9000
+      <<: *esign-env
       Logging__Console__FormatterName: json
       # F01 §5.2: iss = URL trình duyệt thấy; JWKS tải qua tên service nội bộ
       KC_ISSUER: http://localhost:8180/realms/portflow
@@ -123,6 +136,27 @@ services:
         condition: service_healthy
       minio:
         condition: service_started
+      esign-simulator:
+        condition: service_started
+
+  esign-simulator:
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: Dockerfile.esign
+    environment:
+      Simulator__Database: Host=postgres;Port=5432;Database=portflow;Username=portflow;Password=portflow
+      Simulator__ListenUrl: http://0.0.0.0:8090
+      # Link tải PDF đã ký do api/worker gọi và phải khớp đúng origin Portflow__ESign__BaseUrl (SigningOptions → SIG_DOWNLOAD_URL_REJECTED)
+      Simulator__PublicUrl: http://esign-simulator:8090
+      Simulator__CallbackUrl: http://api:8080/api/v1/webhooks/esign
+      Simulator__ApiKey: portflow-local-simulator-key
+      Simulator__WebhookSecret: portflow-local-webhook-secret-development-only
+    ports:
+      - "8090:8090"
+    depends_on:
+      flyway:
+        condition: service_completed_successfully
 
   worker:
     profiles: ["app"]
@@ -132,6 +166,8 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/portflow
       RABBITMQ_HOST: rabbitmq
       MINIO_ENDPOINT: http://minio:9000
+      Portflow__Storage__PublicEndpoint: http://localhost:9000
+      <<: *esign-env
       Logging__Console__FormatterName: json
       # F01 §6: job đồng bộ user gọi Keycloak Admin REST (client portflow-backend)
       KC_ISSUER: http://localhost:8180/realms/portflow
