@@ -120,13 +120,14 @@ public sealed class AddendumCommandService(ContractDbContext db, ITransactionRun
     public static IReadOnlyList<string> AllowedActions(Addendum a, ICurrentUser user)
     {
         var actions = new List<string>();
-        if (a.Status.Editable() && user.Permissions.Contains("Addendum.Create"))
+        var mayEdit = a.Status != AddendumStatus.REVISION_REQUESTED || a.SubmitterId == user.Id;
+        if (a.Status.Editable() && mayEdit && user.Permissions.Contains("Addendum.Create"))
         {
             actions.Add("UPDATE");
             actions.Add("UPLOAD_ATTACHMENT");
         }
 
-        if (a.Status.Editable() && user.Permissions.Contains("Addendum.Submit"))
+        if (a.Status.Editable() && mayEdit && user.Permissions.Contains("Addendum.Submit"))
             actions.Add("SUBMIT");
         if (user.Permissions.Contains("Addendum.Create") && a.Status is AddendumStatus.DRAFT or AddendumStatus.SUBMITTED or AddendumStatus.UNDER_REVIEW or AddendumStatus.REVISION_REQUESTED)
             actions.Add("CANCEL");

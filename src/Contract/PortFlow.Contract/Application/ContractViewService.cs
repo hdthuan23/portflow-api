@@ -92,13 +92,15 @@ public sealed class ContractViewService(ContractAccess access, ContractReadRepos
         var a = new List<string>();
         var s = c.Status;
         bool Has(string p) => u.Permissions.Contains(p);
-        if (s.Editable() && Has("Contract.Update"))
+        // REVISION_REQUESTED: workflow chỉ cho người gửi sửa & gửi lại (WF_NOT_SUBMITTER) → ẩn nút với người khác
+        var mayEdit = s != ContractStatus.REVISION_REQUESTED || c.SubmitterId == u.Id;
+        if (s.Editable() && mayEdit && Has("Contract.Update"))
         {
             a.Add("UPDATE");
             a.Add("UPLOAD_ATTACHMENT");
         }
 
-        if (s.Editable() && Has("Contract.Submit"))
+        if (s.Editable() && mayEdit && Has("Contract.Submit"))
             a.Add("SUBMIT");
         if (Has("Contract.Cancel") && (s is ContractStatus.DRAFT or ContractStatus.APPROVED or ContractStatus.ACTIVE || s.InReview()))
             a.Add("CANCEL");
