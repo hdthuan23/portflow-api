@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using PortFlow.Billing.Api;
 using PortFlow.Shared.Domain;
 using PortFlow.Shared.Persistence;
 using PortFlow.Workflow.Api;
@@ -24,6 +25,7 @@ public static class BillingModule
     {
         builder.Services.AddScoped<BillingStore>();
         builder.Services.AddScoped<BillingService>();
+        builder.Services.AddScoped<IPaymentSheetQuery, BillingCustomerQuery>();
         builder.Services.AddScoped<IApprovableDocumentHandler, BillingApprovalHandler>();
         builder.Services.AddScoped<ISignableDocumentHandler, BillingSigningHandler>();
         builder.Services.AddScoped<IDocumentRenderer, BillingDocumentRenderer>();

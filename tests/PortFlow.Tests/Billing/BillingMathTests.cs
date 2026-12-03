@@ -1,3 +1,4 @@
+using NSubstitute;
 using PortFlow.Billing;
 using PortFlow.Shared.Domain;
 
@@ -30,5 +31,37 @@ public class BillingMathTests
             new LineRow { Amount = 200000m, TaxAmount = 16000m }
         };
         Assert.Equal((1200000m, 96000m, 1296000m), BillingMath.Totals(lines));
+    }
+
+    [Fact]
+    public async Task CustomerQueryRejectsActorWithoutPaymentSheetReadPermission()
+    {
+        var actor = NSubstitute.Substitute.For<PortFlow.Shared.Security.ICurrentUser>();
+        actor.Permissions.Returns(new HashSet<string>());
+        var query = new BillingCustomerQuery(null!);
+
+        var overviewError = await Assert.ThrowsAsync<DomainException>(
+            () => query.OverviewByCustomerAsync(Guid.NewGuid(), actor));
+        var listError = await Assert.ThrowsAsync<DomainException>(
+            () => query.ListByCustomerAsync(Guid.NewGuid(), actor, 0, 20));
+
+        Assert.Equal(SysErrorCode.SYS_FORBIDDEN, overviewError.Code);
+        Assert.Equal(SysErrorCode.SYS_FORBIDDEN, listError.Code);
+    }
+
+    [Theory]
+    [InlineData(-1, 20)]
+    [InlineData(0, 0)]
+    [InlineData(0, 101)]
+    public async Task CustomerQueryRejectsInvalidPagination(int page, int size)
+    {
+        var actor = NSubstitute.Substitute.For<PortFlow.Shared.Security.ICurrentUser>();
+        actor.Permissions.Returns(new HashSet<string> { PortFlow.Identity.Api.Permission.PAYMENT_SHEET_READ });
+        var query = new BillingCustomerQuery(null!);
+
+        var error = await Assert.ThrowsAsync<DomainException>(
+            () => query.ListByCustomerAsync(Guid.NewGuid(), actor, page, size));
+
+        Assert.Equal(SysErrorCode.SYS_VALIDATION, error.Code);
     }
 }
