@@ -31,6 +31,10 @@ public sealed class NotificationListIT(IntegrationFixture fixture) : Integration
         var foreign = NotificationEntity.Create(Guid.NewGuid(), new(Guid.NewGuid(), now, userId, "test", "test"),
             "test", "foreign", "body", null, now + Duration.FromDays(1));
         Assert.True(await store.InsertAsync(foreign));
+        var foreignRead = NotificationEntity.Create(foreign.RecipientUserId, new(Guid.NewGuid(), now, userId, "test", "test"),
+            "test", "foreign read", "body", null, now + Duration.FromDays(1));
+        Assert.True(await store.InsertAsync(foreignRead));
+        Assert.True(await store.MarkReadAsync(foreignRead.RecipientUserId, foreignRead.Id, now));
         return (client, userId, ids.ToArray());
     }
 
@@ -68,6 +72,46 @@ public sealed class NotificationListIT(IntegrationFixture fixture) : Integration
         var store = scope.ServiceProvider.GetRequiredService<NotificationStore>();
         Assert.NotNull((await store.FindAsync(userId, ids[1]))!.ReadAt);
         Assert.Null((await store.FindAsync(userId, ids[0]))!.ReadAt);
+    }
+
+    [Fact]
+    public async Task ExplicitFiltersStayConsistentAfterMarkReadAndReadAll()
+    {
+        var (client, _, ids) = await SeedAsync();
+        const string path = "/api/v1/notifications";
+        async Task<JsonElement> List(string query) => await ReadJsonAsync(await client.GetAsync(path + "?" + query));
+        async Task<long> UnreadCount() =>
+            (await ReadJsonAsync(await client.GetAsync(path + "/unread-count"))).GetProperty("count").GetInt64();
+
+        Assert.Equal(ids.Reverse(), Ids(await List("filter=ALL&unreadOnly=true")));
+        Assert.Equal(ids.Reverse(), Ids(await List("unreadOnly=false")));
+        Assert.Equal(new[] { ids[1] }, Ids(await List("filter=read&unreadOnly=true")));
+        Assert.Equal(ids.Reverse().Where(id => id != ids[1]), Ids(await List("filter=unread")));
+        Assert.Equal(4, await UnreadCount());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsync($"{path}/{ids[4]}/read", null)).StatusCode);
+        var readPage = await List("filter=read&size=1&page=1");
+        Assert.Equal(new[] { ids[1] }, Ids(readPage));
+        Assert.Equal(2, readPage.GetProperty("total").GetInt64());
+        Assert.Equal(3, await UnreadCount());
+        Assert.Equal(new[] { ids[3], ids[2], ids[0] }, Ids(await List("filter=unread")));
+
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsync(path + "/read-all", null)).StatusCode);
+        Assert.Empty(Ids(await List("filter=unread")));
+        Assert.Equal(ids.Reverse(), Ids(await List("filter=read")));
+        Assert.Equal(ids.Reverse(), Ids(await List("filter=all")));
+        Assert.Equal(0, await UnreadCount());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("invalid")]
+    [InlineData("2")]
+    public async Task UnknownExplicitFilterReturnsValidationError(string filter)
+    {
+        var (client, _, _) = await SeedAsync();
+        var response = await client.GetAsync($"/api/v1/notifications?filter={filter}&unreadOnly=true");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
     }
 
     [Fact]

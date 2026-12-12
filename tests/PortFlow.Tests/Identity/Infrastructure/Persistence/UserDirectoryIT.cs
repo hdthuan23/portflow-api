@@ -64,6 +64,61 @@ public class UserDirectoryIT(IntegrationFixture fixture) : IntegrationTest(fixtu
         Assert.Null(await Directory(d => d.PermissionsOfRoleAsync("NOPE")));
     }
 
+    [Fact]
+    public async Task FindsDistinctActivePermissionHoldersAcrossRolesAndDepartments()
+    {
+        const string permission = "ESign.Admin";
+        var suffix = Guid.NewGuid().ToString("N");
+        var firstRole = "test-first-" + suffix;
+        var secondRole = "test-second-" + suffix;
+        var roles = new[] { firstRole, secondRole };
+        var ids = Enumerable.Range(0, 5).Select(_ => Guid.NewGuid()).ToArray();
+        try
+        {
+            await ExecuteAsync("""
+                INSERT INTO identity.role(code, name, permissions)
+                SELECT code, code, ARRAY[CAST(@permission AS text)] FROM unnest(@roles) AS r(code)
+                """, new { roles, permission });
+            await SeedPermissionUserAsync(ids[0], SeedUser.DEPT_KD, true, roles);
+            await SeedPermissionUserAsync(ids[1], SeedUser.DEPT_PC, true, [secondRole]);
+            await SeedPermissionUserAsync(ids[2], SeedUser.DEPT_KD, false, [firstRole]);
+            await SeedPermissionUserAsync(ids[3], SeedUser.DEPT_KD, true, []);
+            await SeedPermissionUserAsync(ids[4], null, true, [firstRole]);
+
+            var recipients = await Directory(d => d.FindActiveUserIdsByPermissionAsync(permission));
+            Assert.Contains(SeedUser.ADMIN.Id, recipients);
+            Assert.Equal(new[] { ids[0], ids[1], ids[4] }.Order(), recipients.Where(ids.Contains).Order());
+            var provisioned = await Directory(d => d.FindProvisionedActiveUserIdsByPermissionAsync(permission));
+            Assert.Contains(SeedUser.ADMIN.Id, provisioned);
+            Assert.Equal(new[] { ids[0], ids[1] }.Order(), provisioned.Where(ids.Contains).Order());
+            Assert.Empty(await Directory(d => d.FindProvisionedActiveUserIdsByPermissionAsync("unknown-" + suffix)));
+            Assert.Empty(await Directory(d => d.FindActiveUserIdsByPermissionAsync("unknown-" + suffix)));
+
+            var unassignedPermission = "unassigned-" + suffix;
+            await ExecuteAsync("INSERT INTO identity.role(code, name, permissions) VALUES(@code, @code, ARRAY[CAST(@code AS text)])",
+                new { code = unassignedPermission });
+            Assert.Empty(await Directory(d => d.FindActiveUserIdsByPermissionAsync(unassignedPermission)));
+
+            await ExecuteAsync("UPDATE identity.role SET permissions = '{}' WHERE code = @firstRole", new { firstRole });
+            recipients = await Directory(d => d.FindActiveUserIdsByPermissionAsync(permission));
+            Assert.Equal(new[] { ids[0], ids[1] }.Order(), recipients.Where(ids.Contains).Order());
+        }
+        finally
+        {
+            await ExecuteAsync("DELETE FROM identity.app_user WHERE id = ANY(@ids)", new { ids });
+            await ExecuteAsync("DELETE FROM identity.role WHERE code = ANY(@roles)",
+                new { roles = new[] { firstRole, secondRole, "unassigned-" + suffix } });
+        }
+    }
+
+    private Task SeedPermissionUserAsync(Guid id, Guid? department, bool active, string[] roles) =>
+        ExecuteAsync("""
+            INSERT INTO identity.app_user(id, username, full_name, department_id, active)
+            VALUES(@id, @name, @name, @department, @active);
+            INSERT INTO identity.user_role(user_id, role_code)
+            SELECT @id, unnest(@roles);
+            """, new { id, name = "permission-" + id.ToString("N"), department, active, roles });
+
     private async Task<T> Directory<T>(Func<IUserDirectory, Task<T>> query)
     {
         await using var scope = Fixture.App.Services.CreateAsyncScope();

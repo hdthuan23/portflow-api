@@ -98,7 +98,10 @@ public sealed class SigningService(SigningRepository repo, SigningHandlers handl
         else
         {
             await handler.OnSigningFailedAsync(row.DocumentId, row.Id, row.LastError ?? row.Status, ct);
-            await events.PublishAsync(new SigningFailed(metadata.Create(actor), row.Id, row.DocumentType, row.DocumentId, row.LastError ?? row.Status), ct);
+            await events.PublishAsync(new SigningFailed(metadata.Create(actor), row.Id, row.DocumentType, row.DocumentId, row.LastError ?? row.Status)
+            {
+                Outcome = row.Status
+            }, ct);
         }
     }
     public async Task ApplyAsync(SigningRow row, ProviderEvent update, string source, CancellationToken ct)

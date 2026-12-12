@@ -26,7 +26,7 @@ public sealed class ContractAccess(ContractDbContext db, DbSession session, IDat
 
     public async Task<ContractEntity> ContractForUpdateAsync(ICurrentUser? user, Guid id, CancellationToken ct = default, bool nowait = false)
     {
-        await LockAsync("SELECT id FROM contract.contract WHERE id=@id FOR NO KEY UPDATE" + (nowait ? " NOWAIT" : ""), id, ct);
+        await LockContractAsync(id, ct, nowait);
         // A previous scope check may have tracked the old status before we waited for the lock.
         var tracked = db.Contracts.Local.FirstOrDefault(c => c.Id == id);
         db.ChangeTracker.DetectChanges();
@@ -54,6 +54,9 @@ public sealed class ContractAccess(ContractDbContext db, DbSession session, IDat
             await db.Entry(tracked).ReloadAsync(ct);
         return await AddendumAsync(user, id, ct);
     }
+
+    internal Task LockContractAsync(Guid id, CancellationToken ct, bool nowait = false) =>
+        LockAsync("SELECT id FROM contract.contract WHERE id=@id FOR NO KEY UPDATE" + (nowait ? " NOWAIT" : ""), id, ct);
 
     private async Task LockAsync(string sql, Guid id, CancellationToken ct)
     {

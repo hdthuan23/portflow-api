@@ -18,6 +18,11 @@ public sealed class ContractReadRepository(ContractDbContext db)
     private IQueryable<ContractEntity> All => db.Contracts.AsNoTracking().IgnoreAutoIncludes();
 
     public static ContractSummary SummaryOf(ContractEntity c) => new(c.Id, c.Number, c.CustomerId, c.Title, c.Status.ToString(), c.EffectiveFrom, c.EffectiveTo, c.Value, c.Currency, c.OwnerDepartmentId, c.RequiresESign, c.SigningState.ToString());
+    public Task<ContractNotificationRecipient?> NotificationRecipientAsync(Guid contractId, CancellationToken ct) =>
+        All.Where(c => c.Id == contractId)
+            .Select(c => new ContractNotificationRecipient(c.Id, c.Number, c.SubmitterId ?? c.CreatedBy))
+            .SingleOrDefaultAsync(ct);
+
     public async Task<ContractSummary?> SummaryAsync(Guid id, CancellationToken ct = default)
     {
         var c = await All.FirstOrDefaultAsync(c => c.Id == id, ct);
@@ -74,25 +79,35 @@ public sealed class ContractReadRepository(ContractDbContext db)
         if (fromInclusive > toInclusive || limit is < 1 or > 100)
             throw new DomainException(SysErrorCode.SYS_VALIDATION,
                 "Reminder expiration bounds must be ordered and limit must be between 1 and 100");
+        var query = EligibleReminderContracts(businessDate)
+            .Where(c => c.EffectiveTo >= fromInclusive && c.EffectiveTo <= toInclusive);
+        if (afterContractId is { } cursor)
+            query = query.Where(c => c.Id.CompareTo(cursor) > 0);
+        // One extra row distinguishes a full last page from a page that actually has a successor.
+        var rows = await ProjectReminderCandidates(query.OrderBy(c => c.Id).Take(limit + 1), businessDate).ToListAsync(ct);
+        var items = rows.Take(limit).ToList();
+        return new(items, rows.Count > limit ? items[^1].ContractId : null);
+    }
+
+    internal Task<ContractReminderCandidate?> ReminderCandidateAsync(Guid contractId, LocalDate businessDate, CancellationToken ct) =>
+        ProjectReminderCandidates(EligibleReminderContracts(businessDate).Where(c => c.Id == contractId), businessDate)
+            .SingleOrDefaultAsync(ct);
+
+    private IQueryable<ContractEntity> EligibleReminderContracts(LocalDate businessDate)
+    {
         var horizon = businessDate.PlusDays(30);
-        var query = All.Where(c => c.Status == ContractStatus.ACTIVE
+        return All.Where(c => c.Status == ContractStatus.ACTIVE
             && c.EffectiveFrom <= businessDate && c.EffectiveTo > businessDate && c.EffectiveTo <= horizon
-            && c.EffectiveTo >= fromInclusive && c.EffectiveTo <= toInclusive
             && (!c.RequiresESign || c.SigningState == SigningState.SIGNED)
             && db.ActivePeriods.Any(p => p.ContractId == c.Id && p.ValidFrom <= businessDate && p.ValidTo >= businessDate)
             && !db.Addenda.Any(a => a.ContractId == c.Id && a.Type == AddendumType.EXTENSION
                 && a.Status == AddendumStatus.APPROVED && a.EffectiveFrom <= businessDate));
-        if (afterContractId is { } cursor)
-            query = query.Where(c => c.Id.CompareTo(cursor) > 0);
-        // One extra row distinguishes a full last page from a page that actually has a successor.
-        var rows = await query.OrderBy(c => c.Id).Select(c => new
-        {
-            c.Id, c.Number, c.CustomerId, c.EffectiveTo, OwnerId = c.SubmitterId ?? c.CreatedBy, c.OwnerDepartmentId,
-        }).Take(limit + 1).ToListAsync(ct);
-        var items = rows.Take(limit).Select(c => new ContractReminderCandidate(c.Id, c.Number, c.CustomerId,
-            c.EffectiveTo, Period.DaysBetween(businessDate, c.EffectiveTo), c.OwnerId, c.OwnerDepartmentId)).ToList();
-        return new(items, rows.Count > limit ? items[^1].ContractId : null);
     }
+
+    private static IQueryable<ContractReminderCandidate> ProjectReminderCandidates(
+        IQueryable<ContractEntity> contracts, LocalDate businessDate) =>
+        contracts.Select(c => new ContractReminderCandidate(c.Id, c.Number, c.CustomerId, c.EffectiveTo,
+            Period.DaysBetween(businessDate, c.EffectiveTo), c.SubmitterId ?? c.CreatedBy, c.OwnerDepartmentId));
 
     // Legacy internal convenience helper. F11 uses GetReminderCandidatesAsync with explicit bounds/cursor.
     internal async Task<IReadOnlyList<ExpiringContract>> ExpiringWithinAsync(LocalDate today, int days, CancellationToken ct)

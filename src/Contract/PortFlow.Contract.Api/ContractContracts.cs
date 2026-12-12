@@ -7,10 +7,12 @@ public sealed record AddendumSummary(Guid Id, string Number, Guid ContractId, st
 public sealed record ContractServiceDto(string ServiceCode, bool Mandatory, LocalDate? ValidFrom, Guid? SourceAddendumId);
 public sealed record ContractTermsDto(Guid ContractId, LocalDate ValidFrom, LocalDate EffectiveTo, int PaymentDays, string PaymentMethod, string? PaymentNote, string? ServiceTerms, Guid? SourceAddendumId);
 public sealed record ExpiringContract(Guid ContractId, string Number, Guid CustomerId, LocalDate EffectiveTo, long DaysLeft, Guid OwnerDepartmentId, Guid? SubmitterId);
+public sealed record ContractNotificationRecipient(Guid ContractId, string ContractNumber, Guid OwnerId);
 public sealed record FieldChange(string Path, object? Before, object? After, IReadOnlyList<string>? Added, IReadOnlyList<string>? Removed);
 public sealed record ContractVersionDiffDto(int From, int To, IReadOnlyList<FieldChange> Changes);
 public partial interface IContractQuery
 {
+    Task<ContractNotificationRecipient?> GetNotificationRecipientAsync(Guid contractId, CancellationToken ct = default);
     Task<ContractSummary?> GetSummaryAsync(Guid contractId, CancellationToken ct = default);
     Task<bool> IsActiveThroughoutAsync(Guid contractId, DateRange period, CancellationToken ct = default);
     Task<ContractSummary?> GetActiveAtAsync(Guid contractId, LocalDate? date, CancellationToken ct = default);

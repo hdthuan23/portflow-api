@@ -1,5 +1,6 @@
 using Dapper;
 using PortFlow.Identity.Api;
+using PortFlow.Identity.Domain;
 using PortFlow.Shared.Persistence;
 
 namespace PortFlow.Identity.Infrastructure.Persistence;
@@ -20,6 +21,28 @@ internal sealed class UserDirectory(DbSession session) : IUserDirectory
             WHERE u.active AND u.department_id IS NOT NULL AND ur.role_code = @roleCode
             ORDER BY u.full_name, u.id
             """, new { roleCode }, ct);
+
+    public Task<IReadOnlyList<Guid>> FindActiveUserIdsByPermissionAsync(string permissionCode, CancellationToken ct = default) =>
+        FindPermissionHoldersAsync(permissionCode, requireDepartment: false, ct);
+
+    public Task<IReadOnlyList<Guid>> FindProvisionedActiveUserIdsByPermissionAsync(string permissionCode, CancellationToken ct = default) =>
+        FindPermissionHoldersAsync(permissionCode, requireDepartment: true, ct);
+
+    private Task<IReadOnlyList<Guid>> FindPermissionHoldersAsync(string permissionCode, bool requireDepartment, CancellationToken ct) =>
+        QueryAsync<Guid>("""
+            SELECT u.id
+            FROM identity.app_user u
+            WHERE u.active AND (NOT @requireDepartment OR u.department_id IS NOT NULL)
+              AND EXISTS (
+                  SELECT 1 FROM identity.user_role ur
+                  JOIN identity.role r ON r.code = ur.role_code
+                  WHERE ur.user_id = u.id AND CAST(@permissionCode AS text) = ANY(r.permissions))
+              AND NOT (
+                  @permissionCode = @approvalPermission
+                  AND (u.sod_violation OR EXISTS (
+                      SELECT 1 FROM identity.user_role ur WHERE ur.user_id = u.id AND ur.role_code = @adminRole)))
+            ORDER BY u.id
+            """, new { permissionCode, requireDepartment, approvalPermission = Permission.WORKFLOW_ACT, adminRole = RoleAssignmentPolicy.ADMIN_ROLE }, ct);
 
     public Task<IReadOnlyList<UserRef>> FindActiveByRoleInDepartmentAsync(string roleCode, Guid departmentId,
         CancellationToken ct = default) =>

@@ -10,6 +10,9 @@ using NSubstitute;
 using PortFlow.ESign.Api;
 using PortFlow.ESign.Application;
 using PortFlow.ESign.Infrastructure;
+using PortFlow.Shared.Config;
+using PortFlow.Shared.Events;
+using PortFlow.Shared.Outbox;
 using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Security;
 using PortFlow.Shared.Time;
@@ -410,6 +413,51 @@ public sealed class BillingInputIntegrationTests(BillingIntegrationFixture fixtu
         Assert.Equal("SIGNING", await ScalarAsync<string>("SELECT status FROM billing.payment_sheet WHERE id=@id", new { id }));
         await ApplySigning(id, "SIGNED"); await Action(id, "issue");
     }
+    [Fact]
+    public async Task Legacy_signing_failed_publications_replay_to_existing_billing_listener_once()
+    {
+        var id = await ApproveSheet();
+        var session = await Session(id);
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var listener = Assert.Single(services.GetServices<DomainEventListenerRegistration>(),
+            registration => registration.EventType == typeof(SigningFailed) && registration.HandlerType.Assembly == typeof(BillingModule).Assembly);
+        var metadata = new EventMetadata(Guid.NewGuid(), services.GetRequiredService<IBusinessClock>().Now(),
+            SystemUser.SystemId, "system", "legacy-billing");
+        var payload = JsonSerializer.Serialize(new
+        {
+            metadata,
+            sessionId = session.Id,
+            documentType = "PAYMENT_SHEET",
+            documentId = id,
+            reason = "Legacy signing failure"
+        }, JsonConfig.Options);
+        await ExecuteAsync("""
+            INSERT INTO shared.event_publication
+              (id, listener_id, event_type, serialized_event, publication_date, status, completion_attempts)
+            SELECT gen_random_uuid(), @target, @type, @payload, now() - interval '1 second', 'FAILED', 0
+            FROM generate_series(1, 2)
+            """, new { target = listener.ListenerId, type = EventTargets.TypeName(typeof(SigningFailed)), payload });
+
+        var outbox = services.GetRequiredService<IncompleteEventPublications>();
+        await outbox.ResubmitOlderThanAsync(TimeSpan.Zero, default);
+        await outbox.ResubmitOlderThanAsync(TimeSpan.Zero, default);
+
+        Assert.Equal(2, await CountAsync("""
+            SELECT count(*) FROM shared.event_publication
+            WHERE serialized_event=@payload AND status='COMPLETED' AND completion_attempts=1
+            """, new { payload }));
+        Assert.Equal(1, await CountAsync("""
+            SELECT count(*) FROM notification.notification
+            WHERE source_event_id=@eventId AND link=@link AND body='Legacy signing failure'
+            """, new { eventId = metadata.EventId, link = $"/billing/{id}" }));
+        Assert.Equal(1, await CountAsync("""
+            SELECT count(*) FROM shared.event_publication p
+            JOIN notification.notification n ON n.id=(p.serialized_event::jsonb->>'notificationId')::uuid
+            WHERE p.event_type LIKE '%NotificationCreated,%' AND n.source_event_id=@eventId
+            """, new { eventId = metadata.EventId }));
+    }
+
     [Fact]
     public async Task CreditCannotExceedOriginalAndAdjustmentHasOwnApprovalSigningAndIssue()
     {

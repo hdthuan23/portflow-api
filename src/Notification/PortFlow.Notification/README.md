@@ -59,3 +59,11 @@ Production requires HTTPS and WebSocket reverse-proxy support. API profile suppr
 Hosting.Diagnostics request logs to avoid query JWT logging; proxies/ingress/tracing
 must also redact access_token. Apply the same logging protection if using dev/test
 profiles outside isolated tests. No tokens should be logged by custom middleware.
+
+
+The list endpoint accepts `filter=all|unread|read` (case-insensitive).
+The explicit filter overrides `unreadOnly` when both are supplied.
+Omitting the filter preserves the existing flag behavior:
+`unreadOnly=true` returns unread rows, while `false` or omission returns all.
+An empty or unknown filter returns HTTP 422. Page totals apply to the selected
+filter; the unread-count endpoint always counts all unread rows for the user.

@@ -20,4 +20,12 @@ public partial interface IContractQuery
     Task<ContractReminderCandidatesPage> GetReminderCandidatesAsync(LocalDate businessDate,
         LocalDate effectiveToFromInclusive, LocalDate effectiveToToInclusive,
         Guid? afterContractId = null, int limit = 100, CancellationToken ct = default);
+
+    /// <summary>
+    /// Locks the parent contract in the caller's active Shared transaction and returns its latest eligible candidate,
+    /// or null if missing or ineligible. Uses the same eligibility rules as the paged scan.
+    /// The lock lasts until the caller commits or rolls back.
+    /// </summary>
+    Task<ContractReminderCandidate?> RevalidateReminderCandidateForUpdateAsync(Guid contractId,
+        LocalDate businessDate, CancellationToken ct = default);
 }

@@ -172,6 +172,17 @@ public sealed class ContractSigningBridgeIT : IAsyncLifetime
             Assert.Equal(Signed, await sp.GetRequiredService<SigningFileStore>().ReadAsync(latest.SignedFileId!.Value, default));
         }
         Assert.Equal(1, await repo.CountAsync("CONTRACT", c.Id, default));
+
+        await using var connection = new NpgsqlConnection(postgres.GetConnectionString());
+        var terminalEvents = await connection.QueryAsync<(string Type, string? Outcome)>("""
+            SELECT event_type, serialized_event::jsonb->>'outcome'
+            FROM shared.event_publication
+            WHERE (serialized_event::jsonb->>'sessionId')::uuid=@id
+              AND (event_type LIKE '%.SigningFailed,%' OR event_type LIKE '%.SigningCompleted,%')
+            """, new { id = session.Id });
+        var terminal = Assert.Single(terminalEvents);
+        Assert.StartsWith(latest.Status == "SIGNED" ? typeof(SigningCompleted).FullName! : typeof(SigningFailed).FullName!, terminal.Type);
+        Assert.Equal(latest.Status == "SIGNED" ? null : latest.Status, terminal.Outcome);
     }
 
     public async Task DisposeAsync()

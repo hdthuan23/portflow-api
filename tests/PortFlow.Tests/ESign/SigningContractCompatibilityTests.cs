@@ -44,6 +44,27 @@ public sealed class SigningContractCompatibilityTests
         Assert.Null(Session(status, []).SignedAt);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("FAILED")]
+    [InlineData("CANCELLED")]
+    [InlineData("EXPIRED")]
+    public void Failure_outcome_round_trips_without_changing_the_legacy_payload(string? outcome)
+    {
+        var metadata = new PortFlow.Shared.Events.EventMetadata(Guid.NewGuid(),
+            Instant.FromUtc(2026, 11, 20, 0, 0), Guid.NewGuid(), "test", "correlation");
+        var source = new SigningFailed(metadata, Guid.NewGuid(), "CONTRACT", Guid.NewGuid(), "provider message")
+        {
+            Outcome = outcome
+        };
+        var json = JsonSerializer.Serialize(source, JsonConfig.Options);
+        using var document = JsonDocument.Parse(json);
+        Assert.Equal(outcome is not null, document.RootElement.TryGetProperty("outcome", out var property));
+        if (outcome is not null)
+            Assert.Equal(outcome, property.GetString());
+        Assert.Equal(source, JsonSerializer.Deserialize<SigningFailed>(json, JsonConfig.Options));
+    }
+
     private static SigningSessionView Session(string status, IReadOnlyList<SigningEventView> timeline) =>
         new(Guid.NewGuid(), "CONTRACT", Guid.NewGuid(), "simulator", null, status,
             Guid.NewGuid(), new string('a', 64), null, null, 0, Instant.MinValue, null,
