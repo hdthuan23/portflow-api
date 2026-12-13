@@ -11,8 +11,15 @@
 | `portflow-dev-cli` | Postman / script test – password grant (**chỉ realm dev**) |
 
 Token có claim `department` (mapper trên `portflow-web` và `portflow-dev-cli`, attribute khai báo trong user profile).
-9 user mẫu (`sales01`, `salesmgr`, `ops01`, `acc01`, `chiefacc`, `legal01`, `director`, `director2`, `admin`),
-mật khẩu `Portflow@123`, UUID trùng `src/main/resources/db/seed`.
+10 user mẫu (`sales01`, `salesmgr`, `ops01`, `opslead`, `acc01`, `chiefacc`, `legal01`, `director`, `director2`, `admin`),
+mật khẩu `Portflow@123`, UUID trùng `db/seed` và migration identity. `ops01` chỉ có role `OPERATIONS`;
+`opslead` chỉ có role `OPERATIONS_LEAD`. Role `OPERATIONS` được phép ghi và import sản lượng nhưng không được khóa kỳ;
+`OPERATIONS_LEAD` được phép khóa và mở lại kỳ.
+
+Keycloak chỉ import file realm khi realm `portflow` chưa tồn tại. Nếu máy đã có Keycloak database/realm từ lần chạy
+trước, `docker compose --profile auth up -d` không tự cập nhật role từ file mới. Với môi trường dev cũ, cập nhật
+role mapping trong Admin Console cho `ops01` (chỉ `OPERATIONS`) và `opslead` (chỉ `OPERATIONS_LEAD`), hoặc xóa
+realm demo `portflow` rồi khởi động lại để import lại file; thao tác xóa realm sẽ xóa cấu hình và user đang lưu trong realm đó.
 
 ## Lấy token trong 1 lệnh (dev)
 

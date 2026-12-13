@@ -1,6 +1,6 @@
 namespace PortFlow.Tests.Support.Security;
 
-/// <summary>9 user mẫu – UUID trùng <c>db/seed</c> và realm Keycloak (<c>infra/keycloak/portflow-realm.json</c>).</summary>
+/// <summary>10 user mẫu – UUID trùng <c>db/seed</c> và realm Keycloak (<c>infra/keycloak/portflow-realm.json</c>).</summary>
 public sealed record SeedUser(string Username, Guid Id, string FullName, string Email, string Department,
     IReadOnlyList<string> Roles)
 {
@@ -11,7 +11,9 @@ public sealed record SeedUser(string Username, Guid Id, string FullName, string 
 
     public static readonly SeedUser SALES01 = New("sales01", 1, "Nguyễn Văn An", "an.nv@abc.vn", "KD", "SALES");
     public static readonly SeedUser SALESMGR = New("salesmgr", 2, "Trần Thị Bình", "binh.tt@abc.vn", "KD", "SALES_MANAGER");
-    public static readonly SeedUser OPS01 = New("ops01", 3, "Lê Văn Cường", "cuong.lv@abc.vn", "KT", "OPERATIONS", "OPERATIONS_LEAD");
+    public static readonly SeedUser OPS01 = New("ops01", 3, "Lê Văn Cường", "cuong.lv@abc.vn", "KT", "OPERATIONS");
+    public static readonly SeedUser OPSLEAD = new("opslead", Guid.Parse("0192f0a1-0000-7000-8000-000000000010"),
+        "Trần Đình Trọng", "trong.td@abc.vn", "KT", ["OPERATIONS_LEAD"]);
     public static readonly SeedUser ACC01 = New("acc01", 4, "Phạm Thị Dung", "dung.pt@abc.vn", "KTOAN", "ACCOUNTANT");
     public static readonly SeedUser CHIEFACC = New("chiefacc", 5, "Bùi Văn Khoa", "khoa.bv@abc.vn", "KTOAN", "CHIEF_ACCOUNTANT");
     public static readonly SeedUser LEGAL01 = New("legal01", 6, "Hoàng Văn Em", "em.hv@abc.vn", "PC", "LEGAL");

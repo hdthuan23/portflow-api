@@ -13,8 +13,16 @@ public class KeycloakSyncIT(KeycloakFixture fixture) : KeycloakIntegrationTest(f
         await SyncNowAsync();
         Assert.Equal("MANUAL", await ScalarAsync<string>("SELECT sync_source FROM identity.app_user WHERE id = @id",
             new { id = SeedUser.OPS01.Id }));
-        Assert.Equal(["OPERATIONS", "OPERATIONS_LEAD"], await ListAsync<string>(
+        Assert.Equal(["OPERATIONS"], await ListAsync<string>(
             "SELECT role_code FROM identity.user_role WHERE user_id = @id ORDER BY role_code", new { id = SeedUser.OPS01.Id }));
+        Assert.Equal(["OPERATIONS_LEAD"], await ListAsync<string>(
+            "SELECT role_code FROM identity.user_role WHERE user_id = @id ORDER BY role_code", new { id = SeedUser.OPSLEAD.Id }));
+        Assert.DoesNotContain("Volume.Lock", await ScalarAsync<string[]>(
+            "SELECT permissions FROM identity.role WHERE code = 'OPERATIONS'"));
+        Assert.Contains("Volume.Lock", await ScalarAsync<string[]>(
+            "SELECT permissions FROM identity.role WHERE code = 'OPERATIONS_LEAD'"));
+        Assert.Contains("Volume.ReopenPeriod", await ScalarAsync<string[]>(
+            "SELECT permissions FROM identity.role WHERE code = 'OPERATIONS_LEAD'"));
         Assert.Equal(0, await CountAsync("SELECT count(*) FROM identity.app_user WHERE username LIKE 'service-account-%'"));
     }
 

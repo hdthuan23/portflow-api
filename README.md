@@ -20,7 +20,7 @@ docker compose --profile auth --profile app up -d --build     # api :8080 + work
 ```
 
 Compose dùng cùng image/cổng với compose bản Java nên không chạy song song hai bộ. Lấy token dev:
-xem `infra/keycloak/README.md` (user mẫu `sales01`…`admin`, mật khẩu `Portflow@123`).
+xem `infra/keycloak/README.md` (user mẫu `sales01`…`admin`, gồm `ops01` và `opslead`, mật khẩu `Portflow@123`).
 
 ## Profile
 

@@ -104,7 +104,7 @@ Dữ liệu trước đó được giữ nguyên: 3 KH và 2 HĐ cũ; chỉ thê
 | EXTENSION | HĐ từng ACTIVE, còn 0–90 ngày hoặc hết hạn 1–30 ngày, có lịch sử hợp lệ | Kiểm ngày gia hạn/continuity; HĐ chỉ APPROVED chờ ký như mẫu chưa đủ điều kiện này |
 | PRICE_CHANGE | Tạo nháp hợp lệ rồi gửi khi chưa có F05 preflight | Lỗi có kiểm soát ADD_INVALID_STATE; không giả giá sẵn sàng. Đây chưa phải luồng giá production hoàn chỉnh |
 | Hủy HĐ đã duyệt | Lý do ngắn rồi đủ >=10 ký tự | Lý do ngắn bị chặn; lý do hợp lệ hủy đúng quy tắc và giữ PDF/lịch sử. Dùng hồ sơ test riêng |
-| Scope khác phòng | Dữ liệu HĐ/KH ngoài scope của nhân viên KD | Không xuất hiện; detail 404, counts/warnings không lộ hồ sơ khác phòng. Ca này đã có test tự động; bộ 9 user demo không có nhân viên KD phòng thứ hai để thử đầy đủ bằng UI |
+| Scope khác phòng | Dữ liệu HĐ/KH ngoài scope của nhân viên KD | Không xuất hiện; detail 404, counts/warnings không lộ hồ sơ khác phòng. Ca này đã có test tự động; bộ 10 user demo không có nhân viên KD phòng thứ hai để thử đầy đủ bằng UI |
 | Overview thiếu Billing | Mở overview Customer | Các khối đang có vẫn hiển thị; thanh toán báo chưa sẵn sàng, không trả số dư giả |
 
 ## 5. Cách ghi kết quả để nghiệm thu
