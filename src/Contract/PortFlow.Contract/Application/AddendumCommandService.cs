@@ -7,6 +7,7 @@ using NodaTime;
 using PortFlow.Contract.Api.Events;
 using PortFlow.Contract.Domain;
 using PortFlow.Contract.Infrastructure;
+using PortFlow.Audit;
 using PortFlow.Customer.Api;
 using PortFlow.Identity.Api;
 using PortFlow.Shared.Config;
@@ -24,7 +25,7 @@ using ContractEntity = PortFlow.Contract.Domain.Contract;
 namespace PortFlow.Contract.Application;
 
 public sealed record SubmittedAddendum(Addendum Addendum, WorkflowStartResult Workflow);
-public sealed class AddendumCommandService(ContractDbContext db, ITransactionRunner tx, ContractAccess access, IWorkflowService workflow, DomainEventPublisher events, EventMetadataFactory metadata, IBusinessClock clock, AddendumRules rules, ContractSubmissionPolicy submissions, IAttachmentService attachments)
+public sealed class AddendumCommandService(ContractDbContext db, ITransactionRunner tx, ContractAccess access, IWorkflowService workflow, DomainEventPublisher events, EventMetadataFactory metadata, IBusinessClock clock, AddendumRules rules, ContractSubmissionPolicy submissions, IAttachmentService attachments, IAuditAppender audit)
 {
     public const string Type = "ADDENDUM";
     public Task<Addendum> CreateAsync(ICurrentUser actor, Guid contractId, AddendumType? type, LocalDate? from, Dictionary<string, JsonElement>? raw, CancellationToken ct = default) => tx.ExecuteAsync(async t =>
@@ -40,6 +41,8 @@ public sealed class AddendumCommandService(ContractDbContext db, ITransactionRun
         var addendum = Addendum.CreateDraft(UuidV7.Next(), c, seq, from.Value, changes, actor.Id, clock.Now());
         db.Addenda.Add(addendum);
         await db.SaveChangesAsync(t);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "ADDENDUM", addendum.Id, "CONTRACT", c.Id,
+            "ADDENDUM_CREATED", ToStatus: addendum.Status.ToString(), Payload: new { addendum.Number, addendum.Type, addendum.EffectiveFrom, addendum.ChangesJson }), t);
         return addendum;
     }, ct);
     public Task<Addendum> UpdateAsync(ICurrentUser actor, Guid id, long? expected, LocalDate? from, Dictionary<string, JsonElement>? raw, CancellationToken ct = default) => tx.ExecuteAsync(async t =>
@@ -52,8 +55,12 @@ public sealed class AddendumCommandService(ContractDbContext db, ITransactionRun
         if (from is null)
             throw new DomainException(AddendumErrorCode.ADD_INVALID_CHANGES, "Missing effective date");
         await rules.ValidateAsync(c, a.Id, changes, from.Value, clock.Today(), a.Status == AddendumStatus.REVISION_REQUESTED, t);
+        var before = new { a.EffectiveFrom, a.ChangesJson, Status = a.Status.ToString() };
         a.Update(from.Value, changes, actor.Id, clock.Now());
         await db.SaveChangesAsync(t);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "ADDENDUM", a.Id, "CONTRACT", c.Id,
+            "ADDENDUM_UPDATED", FromStatus: a.Status.ToString(), ToStatus: a.Status.ToString(), Before: before,
+            After: new { a.EffectiveFrom, a.ChangesJson, Status = a.Status.ToString() }), t);
         return a;
     }, ct);
     public Task<SubmittedAddendum> SubmitAsync(ICurrentUser actor, Guid id, CancellationToken ct = default) => tx.ExecuteAsync(async t =>
@@ -89,8 +96,12 @@ public sealed class AddendumCommandService(ContractDbContext db, ITransactionRun
         var parent = await access.ContractForUpdateAsync(actor, a.ContractId, t, nowait: true);
         if (parent.Status == ContractStatus.CANCELLED || a.Status is AddendumStatus.APPROVED or AddendumStatus.APPLIED)
             throw new DomainException(AddendumErrorCode.ADD_INVALID_STATE, "An approved/applied addendum cannot be cancelled separately");
+        var from = a.Status.ToString();
         a.Cancel(reason, actor.Id, clock.Now());
         await db.SaveChangesAsync(t);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "ADDENDUM", a.Id, "CONTRACT", parent.Id,
+            "ADDENDUM_CANCELLED", FromStatus: from, ToStatus: a.Status.ToString(), Note: a.CancelReason,
+            Payload: new { a.Number, a.Type }), t);
         return a;
     }, ct);
     public async Task<IReadOnlyList<Addendum>> ListForContractAsync(ICurrentUser actor, Guid id, CancellationToken ct = default)

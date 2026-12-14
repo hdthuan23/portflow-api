@@ -11,6 +11,7 @@
     <ProjectReference Include="..\..\Identity\PortFlow.Identity.Api\PortFlow.Identity.Api.csproj" />
     <ProjectReference Include="..\..\Customer\PortFlow.Customer.Api\PortFlow.Customer.Api.csproj" />
     <ProjectReference Include="..\..\Workflow\PortFlow.Workflow.Api\PortFlow.Workflow.Api.csproj" />
+    <ProjectReference Include="..\..\Audit\PortFlow.Audit\PortFlow.Audit.csproj" />
     <ProjectReference Include="..\..\ESign\PortFlow.ESign.Api\PortFlow.ESign.Api.csproj" />
   </ItemGroup>
 

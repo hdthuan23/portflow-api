@@ -47,7 +47,11 @@ public sealed class VolumeImportService(
         var period = await db.Periods.AsNoTracking().SingleOrDefaultAsync(x => x.Id == periodId, ct)
             ?? throw VolumeErrors.Exception(VolumeErrors.PeriodNotFound);
         if (!period.CanEdit) throw VolumeErrors.Exception(VolumeErrors.PeriodLocked);
-        if (await db.ImportBatches.AnyAsync(x => x.PeriodId == periodId && x.Sha256 == hash, ct))
+        var duplicateImportExists = await db.ImportBatches.AnyAsync(x =>
+            x.PeriodId == periodId && x.Sha256 == hash &&
+            (x.Status == VolumeImportStatus.VALIDATED ||
+             (x.Status == VolumeImportStatus.COMMITTED && db.Records.Any(record => record.ImportBatchId == x.Id))), ct);
+        if (duplicateImportExists)
             throw VolumeErrors.Exception(VolumeErrors.ImportDuplicateFile);
 
         var errors = new List<VolumeImportError>();
@@ -77,7 +81,8 @@ public sealed class VolumeImportService(
             if (!TryDate(rawDate, out var occurredOn))
                 rowErrors.Add(new(rowNumber, "occurredOn", "VOL_DATE_INVALID", "Date must be an ISO date or an Excel date", rawDate));
             else if (occurredOn < period.PeriodFrom || occurredOn > period.PeriodTo)
-                rowErrors.Add(new(rowNumber, "occurredOn", "VOL_DATE_OUT_OF_PERIOD", "Date is outside the period", rawDate));
+                rowErrors.Add(new(rowNumber, "occurredOn", "VOL_DATE_OUT_OF_PERIOD",
+                    $"Date must be between {period.PeriodFrom:yyyy-MM-dd} and {period.PeriodTo:yyyy-MM-dd}", rawDate));
 
             if (!decimal.TryParse(rawQuantity, NumberStyles.Number, CultureInfo.InvariantCulture, out var quantity)
                 || quantity <= 0 || decimal.Round(quantity, 3) != quantity)
