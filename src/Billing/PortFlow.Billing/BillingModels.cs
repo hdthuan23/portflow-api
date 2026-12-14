@@ -1,4 +1,5 @@
 using System.Net;
+using NodaTime;
 using PortFlow.Shared.Domain;
 using PortFlow.Shared.Events;
 
@@ -72,10 +73,13 @@ public sealed class LineRow
     public Guid? AdjustsLineId { get; set; }
 }
 
+public sealed record PendingCorrection(string Reason, string? RequestedBy, Instant RequestedAt);
+
 public sealed record SheetDetail(SheetRow Sheet, IReadOnlyList<LineRow> Lines)
 {
     public string? ContractNumber { get; init; }
     public string? CustomerName { get; init; }
+    public PendingCorrection? PendingCorrection { get; init; }
 }
 public sealed record EditBillingLine(decimal Delta, string Reason, long ExpectedVersion);
 public sealed record BillingVersion(long ExpectedVersion);

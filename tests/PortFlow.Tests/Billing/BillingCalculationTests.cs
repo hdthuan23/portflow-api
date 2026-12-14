@@ -130,7 +130,7 @@ public sealed class BillingInputIntegrationTests(BillingIntegrationFixture fixtu
         if (locked)
         {
             await Post(SeedUser.OPS01, $"/api/v1/volume-periods/{id}/records:confirm", new { all = true });
-            await Post(SeedUser.OPS01, $"/api/v1/volume-periods/{id}/lock", new { });
+            await Post(SeedUser.OPSLEAD, $"/api/v1/volume-periods/{id}/lock", new { });
         }
         return (contract, id);
     }
@@ -338,7 +338,7 @@ public sealed class BillingInputIntegrationTests(BillingIntegrationFixture fixtu
         await Action(id, "reconcile"); var submitted = await Action(id, "submit");
         Assert.Equal("UNDER_REVIEW", submitted.GetProperty("sheet").GetProperty("status").GetString());
         var period = sheet.GetProperty("periodId").GetGuid();
-        await Post(SeedUser.OPS01, $"/api/v1/volume-periods/{period}/reopen", new { reason = "Cannot reopen held source" }, HttpStatusCode.Conflict);
+        await Post(SeedUser.OPSLEAD, $"/api/v1/volume-periods/{period}/reopen", new { reason = "Cannot reopen held source" }, HttpStatusCode.Conflict);
         await Act(id, SeedUser.CHIEFACC); await Act(id, SeedUser.DIRECTOR);
         var session = await Session(id);
         Assert.NotEmpty(await ReadOriginal(session));
@@ -367,16 +367,24 @@ public sealed class BillingInputIntegrationTests(BillingIntegrationFixture fixtu
         var data = await NewSheet(); var sheet = data.GetProperty("sheet"); var id = sheet.GetProperty("id").GetGuid();
         var period = sheet.GetProperty("periodId").GetGuid();
         await Action(id, "reconcile");
-        await Post(SeedUser.ACC01, $"/api/v1/payment-sheets/{id}/request-correction", new { expectedVersion = 1, reason = "Sai san luong - Khai thac doi chieu bien ban" });
+        var correction = await Post(SeedUser.ACC01, $"/api/v1/payment-sheets/{id}/request-correction", new { expectedVersion = 1, reason = "Sai san luong - Khai thac doi chieu bien ban" });
+        Assert.Equal("Sai san luong - Khai thac doi chieu bien ban", correction.GetProperty("pendingCorrection").GetProperty("reason").GetString());
         Assert.Equal("CALCULATED", await ScalarAsync<string>("SELECT status FROM billing.payment_sheet WHERE id=@id", new { id }));
+        using (var accClient = ClientAs(SeedUser.ACC01))
+        {
+            var detailResponse = await accClient.GetAsync($"/api/v1/payment-sheets/{id}");
+            var detailJson = JsonDocument.Parse(await detailResponse.Content.ReadAsStringAsync()).RootElement;
+            Assert.Equal("Sai san luong - Khai thac doi chieu bien ban", detailJson.GetProperty("pendingCorrection").GetProperty("reason").GetString());
+        }
         await Post(SeedUser.ACC01, $"/api/v1/payment-sheets/{id}/reconcile", new { expectedVersion = 2 }, HttpStatusCode.Conflict);
-        await Post(SeedUser.OPS01, $"/api/v1/volume-periods/{period}/reopen", new { reason = "Sua san luong theo bien ban" });
+        await Post(SeedUser.OPSLEAD, $"/api/v1/volume-periods/{period}/reopen", new { reason = "Sua san luong theo bien ban" });
         await Post(SeedUser.OPS01, $"/api/v1/volume-periods/{period}/records:batch", new[]
         { new { serviceCode = "CONT20_HANDLING", occurredOn = "2026-03-22", quantity = 1, uom = "CONT20", status = "PENDING_RECONCILE" } });
         await Post(SeedUser.ACC01, $"/api/v1/payment-sheets/{id}/recalculate", new { expectedVersion = 2, reason = "Tinh lai theo bien ban da sua" }, HttpStatusCode.Conflict);
         await Post(SeedUser.OPS01, $"/api/v1/volume-periods/{period}/records:confirm", new { all = true });
-        await Post(SeedUser.OPS01, $"/api/v1/volume-periods/{period}/lock", new { });
+        await Post(SeedUser.OPSLEAD, $"/api/v1/volume-periods/{period}/lock", new { });
         var recalculated = await Post(SeedUser.ACC01, $"/api/v1/payment-sheets/{id}/recalculate", new { expectedVersion = 2, reason = "Tinh lai theo bien ban da sua" });
+        Assert.Equal(JsonValueKind.Null, recalculated.GetProperty("pendingCorrection").ValueKind);
         Assert.Equal(4212000m, recalculated.GetProperty("sheet").GetProperty("grandTotal").GetDecimal());
         Assert.Equal(2, recalculated.GetProperty("sheet").GetProperty("volumeLockSeq").GetInt32());
         Assert.Equal("CALCULATED", recalculated.GetProperty("sheet").GetProperty("status").GetString());

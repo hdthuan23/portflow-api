@@ -1,4 +1,5 @@
 using Dapper;
+using NodaTime;
 using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Web;
 
@@ -72,12 +73,31 @@ public sealed class BillingStore(DbSession session)
         foreach (var line in lines) { line.SheetId = sheetId; await InsertLineAsync(line, ct); }
     }
 
-    public async Task<bool> CorrectionPendingAsync(Guid id, CancellationToken ct) =>
-        await (await session.OpenAsync(ct)).ExecuteScalarAsync<bool>(Command("""
-            SELECT coalesce((SELECT action='SOURCE_CORRECTION_REQUESTED' FROM audit.audit_entry
-                WHERE root_type='PAYMENT_SHEET' AND root_id=@id
-                  AND action IN ('SOURCE_CORRECTION_REQUESTED','RECALCULATED') ORDER BY id DESC LIMIT 1),false)
+    public async Task<PendingCorrection?> PendingCorrectionAsync(Guid id, CancellationToken ct)
+    {
+        var row = await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<PendingCorrectionRow>(Command("""
+            SELECT action AS "Action", note AS "Note",
+                   actor_name_snapshot AS "ActorName", occurred_at AS "OccurredAt"
+            FROM audit.audit_entry
+            WHERE root_type='PAYMENT_SHEET' AND root_id=@id
+              AND action IN ('SOURCE_CORRECTION_REQUESTED','RECALCULATED')
+            ORDER BY id DESC LIMIT 1
             """, new { id }, ct));
+        return row is { Action: "SOURCE_CORRECTION_REQUESTED" }
+            ? new PendingCorrection(row.Note ?? "", row.ActorName, row.OccurredAt)
+            : null;
+    }
+
+    public async Task<bool> CorrectionPendingAsync(Guid id, CancellationToken ct) =>
+        await PendingCorrectionAsync(id, ct) is not null;
+
+    private sealed class PendingCorrectionRow
+    {
+        public string Action { get; set; } = "";
+        public string? Note { get; set; }
+        public string? ActorName { get; set; }
+        public Instant OccurredAt { get; set; }
+    }
 
     public async Task<decimal> ReservedCreditAsync(Guid originalLineId, Guid excludeSheet, CancellationToken ct) =>
         await (await session.OpenAsync(ct)).ExecuteScalarAsync<decimal>(Command("""

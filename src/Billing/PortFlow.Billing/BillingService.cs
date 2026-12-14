@@ -27,11 +27,17 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
     public async Task<SheetDetail> DetailAsync(Guid id, CancellationToken ct)
     {
         var sheet = await store.FindAsync(id, ct) ?? throw new DomainException(BillingError.NotFound);
+        return await EnrichAsync(sheet, await store.LinesAsync(id, ct), ct);
+    }
+
+    private async Task<SheetDetail> EnrichAsync(SheetRow sheet, IReadOnlyList<LineRow> lines, CancellationToken ct)
+    {
         var contract = await store.ContractAsync(sheet.ContractId, ct);
-        return new(sheet, await store.LinesAsync(id, ct))
+        return new(sheet, lines)
         {
             ContractNumber = contract?.Number,
-            CustomerName = await store.CustomerNameAsync(sheet.CustomerId, ct)
+            CustomerName = await store.CustomerNameAsync(sheet.CustomerId, ct),
+            PendingCorrection = await store.PendingCorrectionAsync(sheet.Id, ct)
         };
     }
 
@@ -74,7 +80,7 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
             await store.InsertAsync(sheet, actor, token);
             foreach (var line in lines) await store.InsertLineAsync(line, token);
             await AuditAsync(sheet, "CREATED", null, null, token);
-            return new SheetDetail(sheet, lines);
+            return await EnrichAsync(sheet, lines, token);
         }, ct);
 
     private static void Editable(SheetRow sheet)
@@ -120,7 +126,7 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
         await store.SaveAsync(sheet, users.Current().Id, token);
         await AuditAsync(sheet, recalculate ? "RECALCULATED" : "SOURCE_CORRECTION_REQUESTED", from, request.Reason.Trim(), token,
             before, new { sheet.VolumeLockSeq, sheet.Subtotal, sheet.TaxTotal, sheet.GrandTotal, PriceUsageId = priceUsageId, Lines = next });
-        return new SheetDetail(sheet, next);
+        return await EnrichAsync(sheet, next, token);
     }, ct);
     private async Task ValidateAsync(SheetRow sheet, IReadOnlyList<LineRow> lines, CancellationToken ct)
     {
@@ -172,7 +178,7 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
         var from = sheet.Status; sheet.Status = "RECONCILED"; sheet.ReconciledBy = users.Current().Id;
         await store.SaveAsync(sheet, users.Current().Id, token);
         await AuditAsync(sheet, "RECONCILED", from, null, token);
-        return new SheetDetail(sheet, lines);
+        return await EnrichAsync(sheet, lines, token);
     }, ct);
     public Task<SheetDetail> SubmitAsync(Guid id, BillingVersion request, CancellationToken ct) => tx.ExecuteAsync(async token =>
     {
@@ -192,7 +198,7 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
         sheet = await store.LockAsync(id, token); sheet.WorkflowInstanceId = result.InstanceId;
         await store.SaveAsync(sheet, users.Current().Id, token);
         await AuditAsync(sheet, "SUBMITTED", "RECONCILED", null, token);
-        return new SheetDetail(sheet, lines);
+        return await EnrichAsync(sheet, lines, token);
     }, ct);
     public Task<SheetDetail> AdjustmentAsync(Guid originalId, CreateAdjustment request, CancellationToken ct) => tx.ExecuteAsync(async token =>
     {
@@ -207,7 +213,7 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
             Currency = source.Currency, Status = "CALCULATED", CreatedBy = users.Current().Id };
         await store.InsertAsync(sheet, users.Current().Id, token);
         await AuditAsync(sheet, "ADJUSTMENT_CREATED", null, request.Reason.Trim(), token, after: new { originalId, request.Effect });
-        return new SheetDetail(sheet, []);
+        return await EnrichAsync(sheet, [], token);
     }, ct);
     public Task<SheetDetail> AddAdjustmentLineAsync(Guid id, AddAdjustmentLine request, CancellationToken ct) => tx.ExecuteAsync(async token =>
     {
@@ -230,7 +236,7 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
         (sheet.Subtotal, sheet.TaxTotal, sheet.GrandTotal) = BillingMath.Totals(all);
         await store.SaveAsync(sheet, users.Current().Id, token);
         await AuditAsync(sheet, "ADJUSTMENT_LINE_ADDED", from, null, token, after: line);
-        return new SheetDetail(sheet, all);
+        return await EnrichAsync(sheet, all, token);
     }, ct);
     public async Task<SheetDetail> SendSigningAsync(Guid id, CancellationToken ct)
     {
@@ -243,11 +249,11 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
         if (sheet.Status != "SIGNED") throw new DomainException(BillingError.InvalidState);
         var signing = await services.GetRequiredService<ISigningService>().LatestAsync("PAYMENT_SHEET", id, SystemUser.Instance, token);
         if (signing is null || signing.Status != "SIGNED" || signing.Id != sheet.SigningSessionId || signing.SignedFileId != sheet.SignedFileId || signing.SignedAt is null)
-            throw new DomainException(BillingError.InvalidState, "Chưa có chứng từ ký hoàn tất từ F08.");
+            throw new DomainException(BillingError.InvalidState, "Chưa có chứng từ ký điện tử hoàn tất.");
         sheet.Status = "ISSUED"; await store.SaveAsync(sheet, users.Current().Id, token);
         await AuditAsync(sheet, "ISSUED", "SIGNED", null, token);
         await events.PublishAsync(new BillingIssued(metadata.Create(), sheet.Id, sheet.Number, sheet.CreatedBy), token);
-        return new SheetDetail(sheet, await store.LinesAsync(id, token));
+        return await EnrichAsync(sheet, await store.LinesAsync(id, token), token);
     }, ct);
 
     public Task WorkflowAsync(Guid id, string target, ApprovalOutcome? outcome, string? note, CancellationToken ct) => tx.ExecuteAsync(async token =>

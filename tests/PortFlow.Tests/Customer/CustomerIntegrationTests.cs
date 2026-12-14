@@ -356,7 +356,7 @@ public sealed class CustomerIntegrationTests(IntegrationFixture fixture) : Custo
     }
 
     [Fact]
-    public async Task Overview_reads_real_contract_and_pricing_data_and_marks_missing_billing()
+    public async Task Overview_reads_real_contract_pricing_and_billing_data()
     {
         var customer = await CreateAsync(Tax());
         var id = customer.GetProperty("id").GetGuid();
@@ -375,14 +375,24 @@ public sealed class CustomerIntegrationTests(IntegrationFixture fixture) : Custo
             VALUES (@oldPriceId, @code, 'CONTRACT', @contractId, 'TEST', 'Previous contract price', 1, 'VND', 'EXPIRED',
                 CURRENT_DATE - 60, CURRENT_DATE - 30, @department)
             """, new { oldPriceId, code = "BG-OLD-" + oldPriceId, contractId, department = SeedUser.DEPT_KD });
+        var sheetId = Guid.NewGuid();
+        await ExecuteAsync("""
+            INSERT INTO billing.payment_sheet(id, number, kind, contract_id, customer_id, period_id, period_from, period_to,
+                volume_lock_seq, currency, status, subtotal, tax_total, grand_total, created_by, updated_by)
+            VALUES (@sheetId, @number, 'ORIGINAL', @contractId, @id, @periodId, CURRENT_DATE - 30, CURRENT_DATE - 1,
+                1, 'VND', 'ISSUED', 1000000, 80000, 1080000, @actor, @actor)
+            """, new { sheetId, number = "PS-CUS-" + sheetId.ToString("N")[..8], contractId, id, periodId = Guid.NewGuid(), actor = SeedUser.ACC01.Id });
         using var response = await ClientAs(SeedUser.SALES01).GetAsync(Url + "/" + id + "/overview");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var overview = await ReadJsonAsync(response);
         Assert.Equal(2, overview.GetProperty("contracts").GetProperty("total").GetInt64());
         Assert.Equal(1, overview.GetProperty("contracts").GetProperty("byStatus").GetProperty("ACTIVE").GetInt64());
         Assert.Equal(priceId, overview.GetProperty("priceLists").GetProperty("effective")[0].GetProperty("id").GetGuid());
-        Assert.Equal(JsonValueKind.Null, overview.GetProperty("paymentSheets").ValueKind);
-        Assert.Contains("paymentSheets: UNAVAILABLE", overview.GetProperty("warnings").EnumerateArray().Select(v => v.GetString()));
+        var paymentOverview = overview.GetProperty("paymentSheets");
+        Assert.Equal(1, paymentOverview.GetProperty("total").GetInt64());
+        Assert.Equal(1080000m, paymentOverview.GetProperty("outstandingTotal").GetProperty("amount").GetDecimal());
+        Assert.Equal(sheetId, paymentOverview.GetProperty("latest")[0].GetProperty("id").GetGuid());
+        Assert.DoesNotContain("paymentSheets: UNAVAILABLE", overview.GetProperty("warnings").EnumerateArray().Select(v => v.GetString()));
         using var prices = await ClientAs(SeedUser.SALES01).GetAsync(Url + "/" + id + "/price-lists");
         var priceHistory = await ReadJsonAsync(prices);
         Assert.Equal(2, priceHistory.GetProperty("total").GetInt64());
@@ -391,8 +401,12 @@ public sealed class CustomerIntegrationTests(IntegrationFixture fixture) : Custo
         var allOverview = await ReadJsonAsync(allScope);
         Assert.Equal(2, allOverview.GetProperty("contracts").GetProperty("total").GetInt64());
         Assert.Single(allOverview.GetProperty("priceLists").GetProperty("effective").EnumerateArray());
+        Assert.Equal(1, allOverview.GetProperty("paymentSheets").GetProperty("total").GetInt64());
         using var payments = await ClientAs(SeedUser.SALES01).GetAsync(Url + "/" + id + "/payment-sheets");
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, payments.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, payments.StatusCode);
+        var paymentPage = await ReadJsonAsync(payments);
+        Assert.Equal(1, paymentPage.GetProperty("total").GetInt64());
+        Assert.Equal(sheetId, paymentPage.GetProperty("items")[0].GetProperty("id").GetGuid());
     }
 
     [Fact]
