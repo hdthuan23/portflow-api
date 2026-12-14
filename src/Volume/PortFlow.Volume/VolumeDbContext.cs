@@ -34,7 +34,7 @@ public sealed class VolumeDbContext(DbContextOptions<VolumeDbContext> options) :
             e.Property(x => x.Status).HasConversion<string>();
             e.Property(x => x.Errors).HasColumnType("jsonb");
             e.Property(x => x.StagedRows).HasColumnType("jsonb");
-            e.HasIndex(x => new { x.PeriodId, x.Sha256 }).IsUnique();
+            e.HasIndex(x => new { x.PeriodId, x.Sha256 }).IsUnique().HasFilter("status = 'VALIDATED'");
         });
         b.Entity<PeriodLockHistory>(e =>
         {

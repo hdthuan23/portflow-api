@@ -62,7 +62,7 @@ public static class SharedModule
             sp.GetRequiredService<EventPublicationRepository>(), sp.GetRequiredService<IncompleteEventPublications>()));
         services.AddScoped(sp => new DomainEventPublisher(sp.GetRequiredService<DbSession>(),
             sp.GetRequiredService<ITransactionRunner>(), sp.GetRequiredService<EventTargets>(),
-            sp.GetRequiredService<EventPublicationDispatcher>()));
+            sp.GetRequiredService<EventPublicationDispatcher>(), sp.GetServices<IInlineDomainEventListener>()));
         services.AddScoped<JdbcInboxGuard>();
         services.AddScoped<IInboxGuard>(sp => sp.GetRequiredService<JdbcInboxGuard>());
         services.AddHostedService<RabbitListenerHostedService>();

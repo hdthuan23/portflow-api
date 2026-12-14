@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using PortFlow.Contract.Api.Events;
 using PortFlow.Contract.Domain;
 using PortFlow.Contract.Infrastructure;
+using PortFlow.Audit;
 using PortFlow.Identity.Api;
 using PortFlow.Shared.Attachment;
 using PortFlow.Shared.Config;
@@ -21,7 +22,7 @@ using ContractEntity = PortFlow.Contract.Domain.Contract;
 namespace PortFlow.Contract.Application;
 
 public sealed record SubmittedContract(ContractEntity Contract, WorkflowStartResult Workflow);
-public sealed class ContractCommandService(ContractDbContext db, ITransactionRunner tx, ContractNumberGenerator numbers, ContractAccess access, ServiceCodeChecker serviceCodes, ContractCustomerGuard customerGuard, IDocumentTypeQuery documentTypes, IAttachmentService attachments, IWorkflowService workflow, DomainEventPublisher events, EventMetadataFactory metadata, IBusinessClock clock, ContractTimeline timeline, ContractSubmissionPolicy submissions)
+public sealed class ContractCommandService(ContractDbContext db, ITransactionRunner tx, ContractNumberGenerator numbers, ContractAccess access, ServiceCodeChecker serviceCodes, ContractCustomerGuard customerGuard, IDocumentTypeQuery documentTypes, IAttachmentService attachments, IWorkflowService workflow, DomainEventPublisher events, EventMetadataFactory metadata, IBusinessClock clock, ContractTimeline timeline, ContractSubmissionPolicy submissions, IAuditAppender audit)
 {
     public const string Type = "CONTRACT";
     public Task<ContractEntity> CreateAsync(ICurrentUser actor, ContractDraft draft, CancellationToken ct = default) => tx.ExecuteAsync(async t =>
@@ -35,6 +36,8 @@ public sealed class ContractCommandService(ContractDbContext db, ITransactionRun
         var c = ContractEntity.CreateDraft(UuidV7.Next(), await numbers.NextAsync(clock.Today().Year, t), draft, actor.DepartmentId.Value, sign, actor.Id, clock.Now());
         db.Contracts.Add(c);
         await db.SaveChangesAsync(t);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "CONTRACT", c.Id, "CONTRACT", c.Id,
+            "CONTRACT_CREATED", ToStatus: c.Status.ToString(), Payload: c.Snapshot([])), t);
         return c;
     }, ct);
     public Task<ContractEntity> UpdateAsync(ICurrentUser actor, Guid id, long? expected, ContractDraft draft, CancellationToken ct = default) => tx.ExecuteAsync(async t =>
@@ -44,16 +47,22 @@ public sealed class ContractCommandService(ContractDbContext db, ITransactionRun
         if (c.CustomerId != draft.CustomerId)
             await RequireActiveCustomer(draft.CustomerId, t);
         await RequireKnownServices(draft.Services, t);
+        var before = c.Snapshot([]);
         c.Update(draft, actor.Id, clock.Now());
         await db.SaveChangesAsync(t);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "CONTRACT", c.Id, "CONTRACT", c.Id,
+            "CONTRACT_UPDATED", FromStatus: c.Status.ToString(), ToStatus: c.Status.ToString(), Before: before, After: c.Snapshot([])), t);
         return c;
     }, ct);
     public Task DeleteAsync(ICurrentUser actor, Guid id, CancellationToken ct = default) => tx.ExecuteAsync(async t =>
     {
         var c = await access.ContractAsync(actor, id, t);
         c.EnsureDeletable();
+        var before = c.Snapshot([]);
         db.Contracts.Remove(c);
         await db.SaveChangesAsync(t);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "CONTRACT", c.Id, "CONTRACT", c.Id,
+            "CONTRACT_DELETED", FromStatus: c.Status.ToString(), Before: before), t);
     }, ct);
     public Task<SubmittedContract> SubmitAsync(ICurrentUser actor, Guid id, CancellationToken ct = default) => tx.ExecuteAsync(async t =>
     {
@@ -117,6 +126,8 @@ public sealed class ContractCommandService(ContractDbContext db, ITransactionRun
         var c = source.CloneAsNewDraft(UuidV7.Next(), await numbers.NextAsync(clock.Today().Year, t), actor.DepartmentId ?? source.OwnerDepartmentId, actor.Id, clock.Now());
         db.Contracts.Add(c);
         await db.SaveChangesAsync(t);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "CONTRACT", c.Id, "CONTRACT", c.Id,
+            "CONTRACT_CLONED", ToStatus: c.Status.ToString(), Payload: new { sourceContractId = source.Id, snapshot = c.Snapshot([]) }), t);
         return c;
     }, ct);
     public Task<ContractEntity> PatchMetadataAsync(ICurrentUser actor, Guid id, string? title, IReadOnlySet<string> others, CancellationToken ct = default) => tx.ExecuteAsync(async t =>
@@ -124,8 +135,11 @@ public sealed class ContractCommandService(ContractDbContext db, ITransactionRun
         if (others.Count > 0)
             throw new DomainException(ContractErrorCode.CTR_CRITICAL_FIELD_READONLY, $"Fields {string.Join(", ", others)} can only be changed through an addendum");
         var c = await access.ContractAsync(actor, id, t);
+        var before = c.Snapshot([]);
         c.PatchTitle(title!, actor.Id, clock.Now());
         await db.SaveChangesAsync(t);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "CONTRACT", c.Id, "CONTRACT", c.Id,
+            "CONTRACT_METADATA_UPDATED", FromStatus: c.Status.ToString(), ToStatus: c.Status.ToString(), Before: before, After: c.Snapshot([])), t);
         return c;
     }, ct);
     private Task RequireActiveCustomer(Guid id, CancellationToken ct) => customerGuard.EnsureCanCreateOrSubmitAsync(id, ct);

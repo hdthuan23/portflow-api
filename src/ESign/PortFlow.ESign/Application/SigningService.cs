@@ -8,6 +8,7 @@ using NodaTime;
 using PortFlow.ESign.Api;
 using PortFlow.ESign.Domain;
 using PortFlow.ESign.Infrastructure;
+using PortFlow.Audit;
 using PortFlow.Shared.Events;
 using PortFlow.Shared.Id;
 using PortFlow.Shared.Persistence;
@@ -18,7 +19,7 @@ namespace PortFlow.ESign.Application;
 
 public sealed class SigningService(SigningRepository repo, SigningHandlers handlers, SigningFileStore files,
     ITransactionRunner tx, IBusinessClock clock, IOptions<SigningOptions> options, DomainEventPublisher events,
-    EventMetadataFactory metadata, IESignProvider provider, SigningTelemetry telemetry) : ISigningService
+    EventMetadataFactory metadata, IESignProvider provider, SigningTelemetry telemetry, IAuditAppender audit) : ISigningService
 {
     public async Task<SigningSessionView?> LatestAsync(string documentType, Guid documentId, ICurrentUser actor, CancellationToken ct = default)
     {
@@ -74,6 +75,9 @@ public sealed class SigningService(SigningRepository repo, SigningHandlers handl
         var from = row.Status; row.Status = "CANCELLED"; row.LastError = validReason;
         await repo.ExecuteAsync("UPDATE esign.signing_session SET cancelled_by=@actor WHERE id=@id", new { id, actor = actor.Id }, token);
         await FinishAsync(row, from, "USER", actor, token);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "SIGNING_SESSION", row.Id,
+            row.DocumentType, row.DocumentId, "SIGNING_CANCELLED", FromStatus: from, ToStatus: row.Status, Note: validReason,
+            Payload: new { row.Provider, row.Attempt, row.DocumentType, row.DocumentId }), token);
     }, ct);
     public Task RetryAsync(Guid id, ICurrentUser actor, CancellationToken ct) => tx.ExecuteAsync(async token =>
     {
@@ -84,6 +88,9 @@ public sealed class SigningService(SigningRepository repo, SigningHandlers handl
         await repo.SaveAsync(row, clock.Now(), token); await repo.LogAsync(row, from, "USER", true, clock.Now(), token);
         await repo.ExecuteAsync("UPDATE esign.signing_event_log SET payload=CAST(@payload AS jsonb) WHERE id=(SELECT max(id) FROM esign.signing_event_log WHERE session_id=@id)",
             new { id, payload = System.Text.Json.JsonSerializer.Serialize(new { actorId = actor.Id, action = "MANUAL_RETRY" }) }, token);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "SIGNING_SESSION", row.Id,
+            row.DocumentType, row.DocumentId, "SIGNING_MANUAL_RETRY", FromStatus: from, ToStatus: row.Status,
+            Payload: new { row.Attempt, row.NextAttemptAt }), token);
     }, ct);
     public async Task FinishAsync(SigningRow row, string from, string source, ICurrentUser actor, CancellationToken ct, string? eventId = null)
     {

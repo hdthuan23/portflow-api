@@ -26,7 +26,8 @@ public sealed record PeriodResponse(
     int PendingCount = 0);
 public sealed record RecordResponse(Guid Id, string ServiceCode, DateOnly OccurredOn, decimal Quantity, string Uom, VolumeRecordSource Source, string? Reference, VolumeRecordStatus Status, string? Note, long Version = 0);
 public sealed record HoldResponse(Guid PeriodId, Guid SheetId, int LockSeq, DateTimeOffset AcquiredAt, DateTimeOffset? ReleasedAt);
-public sealed record PeriodListItem(Guid Id, Guid ContractId, Guid CustomerId, DateOnly PeriodFrom, DateOnly PeriodTo, PeriodStatus Status, int LockSeq);
+public sealed record PeriodListItem(Guid Id, Guid ContractId, Guid CustomerId, DateOnly PeriodFrom, DateOnly PeriodTo, PeriodStatus Status, int LockSeq, string ContractNumber, string CustomerName);
+public sealed record PeriodContractMetadata(string ContractNumber, string CustomerName);
 public sealed record BatchResult(int Inserted, int Updated);
 public interface IVolumePeriodGuard
 {
@@ -40,6 +41,7 @@ public interface IContractQuery
 {
     Task<ContractSnapshot?> GetActiveAsync(Guid contractId, CancellationToken ct);
     Task<IReadOnlyList<ContractOption>> ListActiveOptionsAsync(CancellationToken ct);
+    Task<IReadOnlyDictionary<Guid, PeriodContractMetadata>> GetPeriodMetadataAsync(IReadOnlyCollection<Guid> contractIds, CancellationToken ct);
 }
 
 public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, IServiceCatalogQuery catalog, IContractQuery contracts, IAuditAppender audit, ICurrentUserProvider users) : IVolumePeriodGuard
@@ -71,13 +73,22 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
             .Include(x => x.Holds)
             .SingleOrDefaultAsync(x => x.Id == id, ct));
 
-    public async Task<IReadOnlyList<PeriodListItem>> ListAsync(Guid? contractId, PeriodStatus? status, CancellationToken ct) =>
-        await db.Periods.AsNoTracking()
+    public async Task<IReadOnlyList<PeriodListItem>> ListAsync(Guid? contractId, PeriodStatus? status, CancellationToken ct)
+    {
+        var periods = await db.Periods.AsNoTracking()
             .Where(x => contractId == null || x.ContractId == contractId)
             .Where(x => status == null || x.Status == status)
             .OrderByDescending(x => x.PeriodFrom)
-            .Select(x => new PeriodListItem(x.Id, x.ContractId, x.CustomerId, x.PeriodFrom, x.PeriodTo, x.Status, x.LockSeq))
+            .Select(x => new { x.Id, x.ContractId, x.CustomerId, x.PeriodFrom, x.PeriodTo, x.Status, x.LockSeq })
             .ToListAsync(ct);
+        var metadata = await contracts.GetPeriodMetadataAsync(periods.Select(x => x.ContractId).Distinct().ToArray(), ct);
+        return periods.Select(x =>
+        {
+            var info = metadata.GetValueOrDefault(x.ContractId) ?? new PeriodContractMetadata(x.ContractId.ToString(), x.CustomerId.ToString());
+            return new PeriodListItem(x.Id, x.ContractId, x.CustomerId, x.PeriodFrom, x.PeriodTo, x.Status, x.LockSeq,
+                info.ContractNumber, info.CustomerName);
+        }).ToArray();
+    }
 
     public Task<BatchResult> AddRecordsAsync(Guid periodId, IReadOnlyList<RecordRequest> requests, CancellationToken ct) => tx.ExecuteAsync(async token =>
     {
@@ -233,6 +244,27 @@ public sealed class ServiceCatalogQuery(DbSession session) : IServiceCatalogQuer
 
 public sealed class ContractQuery(DbSession session) : IContractQuery
 {
+    public async Task<IReadOnlyDictionary<Guid, PeriodContractMetadata>> GetPeriodMetadataAsync(
+        IReadOnlyCollection<Guid> contractIds, CancellationToken ct)
+    {
+        if (contractIds.Count == 0) return new Dictionary<Guid, PeriodContractMetadata>();
+        var result = new Dictionary<Guid, PeriodContractMetadata>();
+        await session.OpenAsync(ct);
+        await using var command = session.Connection.CreateCommand();
+        command.Transaction = session.Transaction;
+        command.CommandText = """
+            SELECT c.id, c.number, COALESCE(cust.name, 'Khách hàng')
+            FROM contract.contract c
+            LEFT JOIN customer.customer cust ON c.customer_id = cust.id
+            WHERE c.id = ANY(@ids)
+            """;
+        command.Parameters.Add(new NpgsqlParameter("ids", contractIds.ToArray()));
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            result[reader.GetGuid(0)] = new PeriodContractMetadata(reader.GetString(1), reader.GetString(2));
+        return result;
+    }
+
     public async Task<IReadOnlyList<ContractOption>> ListActiveOptionsAsync(CancellationToken ct)
     {
         var list = new List<ContractOption>();

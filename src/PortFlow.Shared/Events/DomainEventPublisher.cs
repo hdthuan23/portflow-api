@@ -16,14 +16,16 @@ public sealed class DomainEventPublisher
     private readonly ITransactionRunner _tx;
     private readonly EventTargets _targets;
     private readonly EventPublicationDispatcher _dispatcher;
+    private readonly IReadOnlyList<IInlineDomainEventListener> _inlineListeners;
 
     internal DomainEventPublisher(DbSession session, ITransactionRunner tx, EventTargets targets,
-        EventPublicationDispatcher dispatcher)
+        EventPublicationDispatcher dispatcher, IEnumerable<IInlineDomainEventListener> inlineListeners)
     {
         _session = session;
         _tx = tx;
         _targets = targets;
         _dispatcher = dispatcher;
+        _inlineListeners = inlineListeners.ToList();
     }
 
     public Task PublishFromAsync(IAggregateRoot aggregate, CancellationToken ct = default) =>
@@ -41,6 +43,10 @@ public sealed class DomainEventPublisher
         var publications = new List<(StoredPublication Stored, IDomainEvent Event)>();
         foreach (var @event in events)
         {
+            foreach (var listener in _inlineListeners.Where(listener => listener.CanHandle(@event.GetType())))
+            {
+                await listener.HandleAsync(@event, ct);
+            }
             var type = @event.GetType();
             var serialized = JsonSerializer.Serialize(@event, type, JsonConfig.Options);
             foreach (var listenerId in _targets.ListenerIdsFor(type))

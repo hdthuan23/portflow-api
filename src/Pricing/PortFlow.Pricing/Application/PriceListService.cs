@@ -3,6 +3,7 @@ using System.Text.Json;
 using NodaTime;
 
 using PortFlow.Contract.Api;
+using PortFlow.Audit;
 using PortFlow.Identity.Api;
 using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Domain;
@@ -26,7 +27,8 @@ public sealed class PriceListService(
     ICurrentUserProvider users,
     DomainEventPublisher events,
     EventMetadataFactory metadata,
-    IBusinessClock clock) : IPriceListReadApi
+    IBusinessClock clock,
+    IAuditAppender audit) : IPriceListReadApi
 {
     private static readonly HashSet<string> ValidScopes = ["CONTRACT", "CUSTOMER", "SERVICE_GROUP", "GLOBAL"];
     private static readonly HashSet<string> ValidCurrencies = ["VND", "USD"];
@@ -191,6 +193,8 @@ public sealed class PriceListService(
             await db.RecordAuditAsync(id, user.Id, "CREATED", token);
 
             var created = await LoadHeaderAsync(id, locked: false, token);
+            await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "PRICE_LIST", id, "PRICE_LIST", id,
+                "PRICE_LIST_CREATED", ToStatus: "DRAFT", Payload: new { created.Code, created.Scope, created.ScopeId, created.ServiceType, created.ListVersion }), token);
             return await BuildDetailAsync(created, token);
         }, ct);
 
@@ -253,6 +257,9 @@ public sealed class PriceListService(
                 token);
 
             await db.RecordAuditAsync(id, user.Id, "HEADER_UPDATED", token, beforeSnapshot: before);
+            await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "PRICE_LIST", id, "PRICE_LIST", id,
+                "PRICE_LIST_HEADER_UPDATED", FromStatus: existing.Status, ToStatus: existing.Status,
+                Before: SnapshotObject(before), After: SnapshotObject(await db.SnapshotAsync(id, token))), token);
             var updated = await LoadHeaderAsync(id, locked: false, token);
             return await BuildDetailAsync(updated, token);
         }, ct);
@@ -279,6 +286,9 @@ public sealed class PriceListService(
                 token);
 
             await db.RecordAuditAsync(id, user.Id, "LINES_REPLACED", token, beforeSnapshot: before);
+            await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "PRICE_LIST", id, "PRICE_LIST", id,
+                "PRICE_LIST_LINES_REPLACED", FromStatus: existing.Status, ToStatus: existing.Status,
+                Before: SnapshotObject(before), After: SnapshotObject(await db.SnapshotAsync(id, token))), token);
             var updated = await LoadHeaderAsync(id, locked: false, token);
             return await BuildDetailAsync(updated, token);
         }, ct);
@@ -448,6 +458,8 @@ public sealed class PriceListService(
             }
 
             await db.RecordAuditAsync(nextId, user.Id, "CREATED", token);
+            await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "PRICE_LIST", nextId, "PRICE_LIST", nextId,
+                "PRICE_LIST_VERSION_CREATED", ToStatus: "DRAFT", Payload: new { code, previousPriceListId = baseRow.Id, nextListVersion }), token);
             var created = await LoadHeaderAsync(nextId, locked: false, token);
             return await BuildDetailAsync(created, token);
         }, ct);
@@ -813,6 +825,12 @@ public sealed class PriceListService(
             ct);
 
         return new OverlapResult(conflicts.Count == 0, conflicts);
+    }
+
+    private static System.Text.Json.JsonElement SnapshotObject(string json)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+        return document.RootElement.Clone();
     }
 
     private static decimal ComputeMaxDecreasePct(

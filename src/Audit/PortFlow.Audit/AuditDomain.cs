@@ -37,7 +37,7 @@ public sealed class AuditEntry
     public string? CorrelationId { get; set; } public string? Before { get; set; } public string? After { get; set; }
     public string? Payload { get; set; } public string PrevHash { get; set; } = new('0', 64); public string Hash { get; set; } = "";
 }
-public sealed record AuditRecord(AuditKind Kind, Guid? ActorId, string ActorNameSnapshot, string EntityType, Guid EntityId, string RootType, Guid RootId, string Action, string? FromStatus = null, string? ToStatus = null, string? Note = null, string? CorrelationId = null, object? Before = null, object? After = null, object? Payload = null, Guid? OnBehalfOf = null);
+public sealed record AuditRecord(AuditKind Kind, Guid? ActorId, string ActorNameSnapshot, string EntityType, Guid EntityId, string RootType, Guid RootId, string Action, string? FromStatus = null, string? ToStatus = null, string? Note = null, string? CorrelationId = null, object? Before = null, object? After = null, object? Payload = null, Guid? OnBehalfOf = null, Guid? SourceEventId = null);
 public interface IAuditAppender
 {
     Task AppendAsync(AuditRecord record, CancellationToken ct = default);
@@ -67,6 +67,18 @@ public sealed class AuditAppender(AuditDbContext db, ITransactionRunner tx, DbSe
             lockCommand.Transaction = transaction;
             lockCommand.CommandText = "SELECT pg_advisory_xact_lock(hashtext('audit_chain'))";
             await lockCommand.ExecuteScalarAsync(token);
+        }
+        if (record.SourceEventId is { } sourceEventId)
+        {
+            await using var duplicateCheck = connection.CreateCommand();
+            duplicateCheck.Transaction = transaction;
+            duplicateCheck.CommandText = "SELECT EXISTS (SELECT 1 FROM audit.audit_entry WHERE payload->>'sourceEventId' = @eventId)";
+            var eventParameter = duplicateCheck.CreateParameter();
+            eventParameter.ParameterName = "eventId";
+            eventParameter.Value = sourceEventId.ToString("D");
+            duplicateCheck.Parameters.Add(eventParameter);
+            if (Convert.ToBoolean(await duplicateCheck.ExecuteScalarAsync(token), System.Globalization.CultureInfo.InvariantCulture))
+                return;
         }
         long id;
         await using (var sequenceCommand = connection.CreateCommand())
@@ -106,7 +118,8 @@ public sealed class AuditAppender(AuditDbContext db, ITransactionRunner tx, DbSe
     {
         var e = new AuditEntry { Id=id, OccurredAt=at, Kind=r.Kind, ActorId=r.ActorId, ActorNameSnapshot=r.ActorNameSnapshot,
             EntityType=r.EntityType, EntityId=r.EntityId, RootType=r.RootType, RootId=r.RootId, Action=r.Action, FromStatus=r.FromStatus,
-            ToStatus=r.ToStatus, Note=r.Note, CorrelationId=r.CorrelationId, Before=Json(r.Before), After=Json(r.After), Payload=Json(r.Payload), PrevHash=prev };
+            ToStatus=r.ToStatus, Note=r.Note, CorrelationId=r.CorrelationId, Before=Json(r.Before), After=Json(r.After),
+            Payload=Json(r.SourceEventId is null ? r.Payload : new { sourceEventId = r.SourceEventId, data = r.Payload }), PrevHash=prev };
         e.OnBehalfOf = r.OnBehalfOf;
         e.Hash = HashChain.Compute(e); return e;
     }
