@@ -1,11 +1,14 @@
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using NodaTime;
 
+using PortFlow.Audit;
 using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Domain;
 using PortFlow.Pricing.Infrastructure;
 using PortFlow.Shared.Domain;
 using PortFlow.Shared.Events;
+using PortFlow.Shared.Outbox;
 using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Scheduling;
 using PortFlow.Shared.Security;
@@ -25,7 +28,10 @@ public sealed class PricingApproval(
     ICurrentUserProvider users,
     DomainEventPublisher events,
     EventMetadataFactory metadata,
-    PricingOptions options) : IApprovableDocumentHandler, IPriceListLifecycleApi
+    PricingOptions options,
+    PriceListExpiryRecipients expiryRecipients,
+    IEnumerable<DomainEventListenerRegistration> listeners,
+    IAuditAppender audit) : IApprovableDocumentHandler, IPriceListLifecycleApi
 {
     public string DocumentType => "PRICE_LIST";
 
@@ -192,6 +198,9 @@ public sealed class PricingApproval(
             }
             else
             {
+                var currentUser = users.Current();
+                var actor = currentUser.Id;
+                var actorName = string.IsNullOrWhiteSpace(currentUser.FullName) ? "Hệ thống" : currentUser.FullName;
                 var before = await db.SnapshotAsync(previous.Id, token);
                 await db.ExecuteAsync(@"
                     UPDATE pricing.price_list
@@ -201,9 +210,14 @@ public sealed class PricingApproval(
                         updated_at = now(),
                         updated_by = @actor
                     WHERE id = @id",
-                    new { id = previous.Id, shortenedTo, supersededById = p.Id, actor = users.Current().Id },
+                    new { id = previous.Id, shortenedTo, supersededById = p.Id, actor },
                     token);
-                await db.RecordAuditAsync(previous.Id, users.Current().Id, "VALIDITY_SHORTENED", token, beforeSnapshot: before);
+                await db.RecordAuditAsync(previous.Id, actor, "VALIDITY_SHORTENED", token, beforeSnapshot: before);
+                await audit.AppendAsync(new(AuditKind.BUSINESS, actor == Guid.Empty ? null : actor, actorName,
+                    "PRICE_LIST", previous.Id, "PRICE_LIST", previous.Id, "PRICE_LIST_VALIDITY_SHORTENED",
+                    FromStatus: previous.Status, ToStatus: previous.Status,
+                    Before: SnapshotObject(before), After: SnapshotObject(await db.SnapshotAsync(previous.Id, token)),
+                    Payload: new { supersededById = p.Id, validTo = shortenedTo }), token);
             }
         }
 
@@ -293,10 +307,26 @@ public sealed class PricingApproval(
             ct);
 
         var auditAction = targetStatus == "DRAFT" ? "REVISION_REQUESTED" : targetStatus;
-        await db.RecordAuditAsync(row.Id, users.Current().Id, auditAction, ct, comment, before);
+        var currentUser = users.Current();
+        var actor = currentUser.Id;
+        var actorName = string.IsNullOrWhiteSpace(currentUser.FullName) ? "Hệ thống" : currentUser.FullName;
+        await db.RecordAuditAsync(row.Id, actor, auditAction, ct, comment, before);
+        if (targetStatus == "APPROVED" && row.SourceAddendumId is not null)
+        {
+            await audit.AppendAsync(new(AuditKind.BUSINESS, actor == Guid.Empty ? null : actor, actorName,
+                "PRICE_LIST", row.Id, "PRICE_LIST", row.Id, "PRICE_LIST_APPROVED_FROM_ADDENDUM",
+                FromStatus: row.Status, ToStatus: "APPROVED", Note: comment,
+                Payload: new { row.Code, row.ListVersion, row.ValidFrom, row.ValidTo, row.SourceAddendumId }), ct);
+        }
         var updated = row with { Status = targetStatus };
         await PublishStateEventAsync(updated, targetStatus, comment, ct);
         return updated;
+    }
+
+    private static JsonElement SnapshotObject(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
     }
 
     private async Task PublishStateEventAsync(HeaderRow p, string status, string? comment, CancellationToken ct)
@@ -324,7 +354,8 @@ public sealed class PricingApproval(
         Guid? ScopeId,
         string Status,
         LocalDate? ValidTo,
-        Guid? CreatedBy);
+        Guid? CreatedBy,
+        Guid? OwnerDepartmentId);
 
     public static int? ResolveReminderThreshold(int daysLeft) => daysLeft switch
     {
@@ -344,7 +375,8 @@ public sealed class PricingApproval(
                        scope_id AS ScopeId,
                        status AS Status,
                        valid_to AS ValidTo,
-                       created_by AS CreatedBy
+                       created_by AS CreatedBy,
+                       owner_department_id AS OwnerDepartmentId
                 FROM pricing.price_list
                 WHERE id = @priceListId
                 FOR UPDATE",
@@ -370,9 +402,18 @@ public sealed class PricingApproval(
             if (inserted is null)
                 return false;
 
+            var recipients = await expiryRecipients.ResolveAsync(row.CreatedBy, row.OwnerDepartmentId, token);
+            if (recipients.Count > 0 &&
+                !listeners.Any(listener => listener.EventType.IsAssignableFrom(typeof(PriceListExpiryNotificationRequested))))
+                throw new InvalidOperationException("Price-list expiry requires a registered notification listener.");
+
             await events.PublishAsync(
                 new PriceListExpiringSoon(meta, row.Id, row.Code, row.ScopeId, validTo, daysLeft, row.CreatedBy),
                 token);
+            if (recipients.Count > 0)
+                await events.PublishAsync(
+                    new PriceListExpiryNotificationRequested(meta, row.Id, row.Code, validTo, daysLeft, threshold, recipients),
+                    token);
 
             return true;
         }, ct);
@@ -399,7 +440,8 @@ public sealed class PriceListExpiryReminderJob(
 {
     public string Name => "pricing-expiry-reminder";
 
-    public JobSchedule Schedule => JobSchedule.ByCron("0 0 8 * * *");
+    public JobSchedule Schedule { get; } =
+        JobSchedule.ByCron("0 0 8 * * *", TimeZoneInfo.FindSystemTimeZoneById("Asia/Ho_Chi_Minh"));
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {

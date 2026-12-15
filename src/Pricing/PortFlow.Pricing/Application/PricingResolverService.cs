@@ -1,5 +1,6 @@
 using NodaTime;
 
+using PortFlow.Audit;
 using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Domain;
 using PortFlow.Pricing.Infrastructure;
@@ -15,7 +16,8 @@ public sealed class PricingResolverService(
     PricingResolver resolver,
     PricingOptions options,
     ITransactionRunner tx,
-    ICurrentUserProvider users) : IPricingResolver
+    ICurrentUserProvider users,
+    IAuditAppender audit) : IPricingResolver
 {
     private static readonly HashSet<string> HistoricalStatuses = ["EFFECTIVE", "SUPERSEDED", "EXPIRED"];
 
@@ -135,7 +137,9 @@ public sealed class PricingResolverService(
             // Lock price lists in deterministic UUID order to prevent deadlocks when Billing marks multiple sources.
             await db.LockRowsAsync(ids, token);
 
-            var actor = users.Current().Id;
+            var currentUser = users.Current();
+            var actor = currentUser.Id;
+            var actorName = string.IsNullOrWhiteSpace(currentUser.FullName) ? "Hệ thống" : currentUser.FullName;
             foreach (var id in ids)
             {
                 var p = await db.QuerySingleOrDefaultAsync<MarkUsedRow>(@"
@@ -167,6 +171,10 @@ public sealed class PricingResolverService(
                     new { id, nextBilledThrough, actor },
                     token);
                 await db.RecordAuditAsync(id, actor, "BILLING_USED", token, beforeSnapshot: before);
+                await audit.AppendAsync(new(AuditKind.BUSINESS, actor == Guid.Empty ? null : actor, actorName,
+                    "PRICE_LIST", id, "PRICE_LIST", id, "PRICE_LIST_BILLING_USED",
+                    FromStatus: p.Status, ToStatus: p.Status,
+                    Payload: new { billedThrough = nextBilledThrough }), token);
             }
         }, ct);
 
