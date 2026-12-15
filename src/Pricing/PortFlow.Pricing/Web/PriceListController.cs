@@ -128,8 +128,11 @@ public sealed class PriceListController(
         [FromQuery] string[] serviceCode,
         [FromQuery] LocalDate from,
         [FromQuery] LocalDate to,
-        CancellationToken ct) =>
-        Ok(await resolver.ResolveAsync(contractId, serviceCode, from, to, ct));
+        CancellationToken ct)
+    {
+        await service.CheckContractAccessAsync(contractId, ct);
+        return Ok(await resolver.ResolveAsync(contractId, serviceCode, from, to, ct));
+    }
 
     [HttpGet("resolver-priority")]
     [RequirePermission(Permission.PRICE_LIST_READ)]
