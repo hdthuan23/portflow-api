@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 
+using PortFlow.Audit;
 using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Domain;
 using PortFlow.Pricing.Infrastructure;
@@ -12,7 +13,8 @@ namespace PortFlow.Pricing.Application;
 public sealed class CatalogService(
     PricingStore db,
     ITransactionRunner tx,
-    ICurrentUserProvider users) : IServiceCatalogQuery, IServiceReferenceRegistry
+    ICurrentUserProvider users,
+    IAuditAppender audit) : IServiceCatalogQuery, IServiceReferenceRegistry
 {
     private static readonly HashSet<string> ValidUoms =
         ["CONT20", "CONT40", "CONT45", "TEU", "TON", "TRIP", "DAY", "CONT_DAY", "SET"];
@@ -84,12 +86,18 @@ public sealed class CatalogService(
             if (input.Code is null || !Regex.IsMatch(input.Code, "^[A-Z0-9_]{2,40}$"))
                 throw new DomainException(SysErrorCode.SYS_VALIDATION, "Mã nhóm gồm 2–40 chữ hoa, chữ số hoặc dấu gạch dưới.");
 
+            var user = users.Current();
             var id = Guid.CreateVersion7();
             await db.ExecuteAsync(
                 "INSERT INTO pricing.service_group(id, code, name, created_by) VALUES(@id, @Code, @name, @actor)",
-                new { id, input.Code, name, actor = users.Current().Id },
+                new { id, input.Code, name, actor = user.Id },
                 token);
-            return new ServiceGroup(id, input.Code, name, true);
+            var created = new ServiceGroup(id, input.Code, name, true);
+            await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id == Guid.Empty ? null : user.Id,
+                string.IsNullOrWhiteSpace(user.FullName) ? "Hệ thống" : user.FullName,
+                "SERVICE_GROUP", id, "SERVICE_GROUP", id, "SERVICE_GROUP_CREATED",
+                ToStatus: "ACTIVE", After: created), token);
+            return created;
         }, ct);
 
     public Task<ServiceItem> CreateServiceAsync(ServiceInput input, CancellationToken ct = default) =>
@@ -102,6 +110,7 @@ public sealed class CatalogService(
             var group = (await GroupsAsync(token)).SingleOrDefault(g => g.Code == input.GroupCode && g.Active)
                 ?? throw new DomainException(PricingErrorCode.ScopeInvalid, "Nhóm dịch vụ không tồn tại hoặc đã ngưng.");
 
+            var user = users.Current();
             var id = Guid.CreateVersion7();
             await db.ExecuteAsync(@"
                 INSERT INTO pricing.service(id, code, name, group_id, uom, default_tax_rate, mandatory_default, created_by)
@@ -115,11 +124,16 @@ public sealed class CatalogService(
                     input.Uom,
                     input.DefaultTaxRate,
                     input.MandatoryDefault,
-                    actor = users.Current().Id,
+                    actor = user.Id,
                 },
                 token);
 
-            return (await ServicesAsync(q: input.Code, ct: token)).Single(s => s.Id == id);
+            var created = (await ServicesAsync(q: input.Code, ct: token)).Single(s => s.Id == id);
+            await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id == Guid.Empty ? null : user.Id,
+                string.IsNullOrWhiteSpace(user.FullName) ? "Hệ thống" : user.FullName,
+                "SERVICE", id, "SERVICE", id, "SERVICE_CREATED",
+                ToStatus: "ACTIVE", After: created), token);
+            return created;
         }, ct);
 
     public Task<ServiceItem> UpdateServiceAsync(Guid id, ServiceInput input, CancellationToken ct = default) =>
@@ -144,6 +158,7 @@ public sealed class CatalogService(
                     throw new DomainException(PricingErrorCode.ServiceInUse, "Dịch vụ đã được sử dụng; không thể đổi đơn vị tính.");
             }
 
+            var user = users.Current();
             await db.ExecuteAsync(@"
                 UPDATE pricing.service
                 SET name = @name,
@@ -161,30 +176,46 @@ public sealed class CatalogService(
                     input.Uom,
                     input.DefaultTaxRate,
                     input.MandatoryDefault,
-                    actor = users.Current().Id,
+                    actor = user.Id,
                 },
                 token);
 
-            return (await ServicesAsync(ct: token)).Single(s => s.Id == id);
+            var updated = (await ServicesAsync(ct: token)).Single(s => s.Id == id);
+            await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id == Guid.Empty ? null : user.Id,
+                string.IsNullOrWhiteSpace(user.FullName) ? "Hệ thống" : user.FullName,
+                "SERVICE", id, "SERVICE", id, "SERVICE_UPDATED",
+                FromStatus: existing.Active ? "ACTIVE" : "INACTIVE",
+                ToStatus: updated.Active ? "ACTIVE" : "INACTIVE",
+                Before: existing, After: updated), token);
+            return updated;
         }, ct);
 
     public Task<ServiceItem> DeactivateServiceAsync(Guid id, CancellationToken ct = default) =>
         tx.ExecuteAsync(async token =>
         {
-            var updated = await db.ExecuteAsync(@"
+            var user = users.Current();
+            await db.QueryAsync<Guid>("SELECT id FROM pricing.service WHERE id = @id FOR UPDATE", new { id }, token);
+            var existing = (await ServicesAsync(ct: token)).SingleOrDefault(s => s.Id == id)
+                ?? throw new DomainException(PricingErrorCode.NotFound, "Không tìm thấy dịch vụ.");
+
+            await db.ExecuteAsync(@"
                 UPDATE pricing.service
                 SET active = false,
                     updated_at = now(),
                     updated_by = @actor,
                     version = version + 1
                 WHERE id = @id",
-                new { id, actor = users.Current().Id },
+                new { id, actor = user.Id },
                 token);
 
-            if (updated == 0)
-                throw new DomainException(PricingErrorCode.NotFound, "Không tìm thấy dịch vụ.");
-
-            return (await ServicesAsync(ct: token)).Single(s => s.Id == id);
+            var updated = (await ServicesAsync(ct: token)).Single(s => s.Id == id);
+            await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id == Guid.Empty ? null : user.Id,
+                string.IsNullOrWhiteSpace(user.FullName) ? "Hệ thống" : user.FullName,
+                "SERVICE", id, "SERVICE", id, "SERVICE_DEACTIVATED",
+                FromStatus: existing.Active ? "ACTIVE" : "INACTIVE",
+                ToStatus: "INACTIVE",
+                Before: existing, After: updated), token);
+            return updated;
         }, ct);
 
     public Task MarkReferencedAsync(

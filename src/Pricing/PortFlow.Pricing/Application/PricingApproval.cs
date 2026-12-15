@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using NodaTime;
 
+using PortFlow.Audit;
 using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Domain;
 using PortFlow.Pricing.Infrastructure;
@@ -28,7 +30,8 @@ public sealed class PricingApproval(
     EventMetadataFactory metadata,
     PricingOptions options,
     PriceListExpiryRecipients expiryRecipients,
-    IEnumerable<DomainEventListenerRegistration> listeners) : IApprovableDocumentHandler, IPriceListLifecycleApi
+    IEnumerable<DomainEventListenerRegistration> listeners,
+    IAuditAppender audit) : IApprovableDocumentHandler, IPriceListLifecycleApi
 {
     public string DocumentType => "PRICE_LIST";
 
@@ -195,6 +198,9 @@ public sealed class PricingApproval(
             }
             else
             {
+                var currentUser = users.Current();
+                var actor = currentUser.Id;
+                var actorName = string.IsNullOrWhiteSpace(currentUser.FullName) ? "Hệ thống" : currentUser.FullName;
                 var before = await db.SnapshotAsync(previous.Id, token);
                 await db.ExecuteAsync(@"
                     UPDATE pricing.price_list
@@ -204,9 +210,14 @@ public sealed class PricingApproval(
                         updated_at = now(),
                         updated_by = @actor
                     WHERE id = @id",
-                    new { id = previous.Id, shortenedTo, supersededById = p.Id, actor = users.Current().Id },
+                    new { id = previous.Id, shortenedTo, supersededById = p.Id, actor },
                     token);
-                await db.RecordAuditAsync(previous.Id, users.Current().Id, "VALIDITY_SHORTENED", token, beforeSnapshot: before);
+                await db.RecordAuditAsync(previous.Id, actor, "VALIDITY_SHORTENED", token, beforeSnapshot: before);
+                await audit.AppendAsync(new(AuditKind.BUSINESS, actor == Guid.Empty ? null : actor, actorName,
+                    "PRICE_LIST", previous.Id, "PRICE_LIST", previous.Id, "PRICE_LIST_VALIDITY_SHORTENED",
+                    FromStatus: previous.Status, ToStatus: previous.Status,
+                    Before: SnapshotObject(before), After: SnapshotObject(await db.SnapshotAsync(previous.Id, token)),
+                    Payload: new { supersededById = p.Id, validTo = shortenedTo }), token);
             }
         }
 
@@ -296,10 +307,26 @@ public sealed class PricingApproval(
             ct);
 
         var auditAction = targetStatus == "DRAFT" ? "REVISION_REQUESTED" : targetStatus;
-        await db.RecordAuditAsync(row.Id, users.Current().Id, auditAction, ct, comment, before);
+        var currentUser = users.Current();
+        var actor = currentUser.Id;
+        var actorName = string.IsNullOrWhiteSpace(currentUser.FullName) ? "Hệ thống" : currentUser.FullName;
+        await db.RecordAuditAsync(row.Id, actor, auditAction, ct, comment, before);
+        if (targetStatus == "APPROVED" && row.SourceAddendumId is not null)
+        {
+            await audit.AppendAsync(new(AuditKind.BUSINESS, actor == Guid.Empty ? null : actor, actorName,
+                "PRICE_LIST", row.Id, "PRICE_LIST", row.Id, "PRICE_LIST_APPROVED_FROM_ADDENDUM",
+                FromStatus: row.Status, ToStatus: "APPROVED", Note: comment,
+                Payload: new { row.Code, row.ListVersion, row.ValidFrom, row.ValidTo, row.SourceAddendumId }), ct);
+        }
         var updated = row with { Status = targetStatus };
         await PublishStateEventAsync(updated, targetStatus, comment, ct);
         return updated;
+    }
+
+    private static JsonElement SnapshotObject(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
     }
 
     private async Task PublishStateEventAsync(HeaderRow p, string status, string? comment, CancellationToken ct)

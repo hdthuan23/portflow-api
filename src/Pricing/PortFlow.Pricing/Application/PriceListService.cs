@@ -529,6 +529,7 @@ public sealed class PriceListService(
         var code = $"BG-{year}-{seq:D6}";
         var user = users.Current();
         var actor = user.Id;
+        var actorName = string.IsNullOrWhiteSpace(user.FullName) ? "Hệ thống" : user.FullName;
 
         await db.ExecuteAsync(@"
             INSERT INTO pricing.price_list(
@@ -560,6 +561,10 @@ public sealed class PriceListService(
 
         await InsertLinesAsync(id, lines, ct);
         await db.RecordAuditAsync(id, actor, "CREATED_FROM_ADDENDUM", ct, comment: $"sourceAddendumId={addendumId}");
+        await audit.AppendAsync(new(AuditKind.BUSINESS, actor == Guid.Empty ? null : actor, actorName,
+            "PRICE_LIST", id, "PRICE_LIST", id, "PRICE_LIST_CREATED_FROM_ADDENDUM",
+            ToStatus: "DRAFT", Note: $"sourceAddendumId={addendumId}",
+            Payload: new { code, contractId, serviceType, listVersion, previousVersionId, addendumId }), ct);
         return id;
     }
 
@@ -876,6 +881,10 @@ public sealed class PriceListService(
                 token);
 
             await db.RecordAuditAsync(id, user.Id, auditAction, token, comment: reason?.Trim(), beforeSnapshot: before);
+            var sharedAction = action == "revise" ? "PRICE_LIST_REVISED" : "PRICE_LIST_CANCELLED";
+            await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "PRICE_LIST", id, "PRICE_LIST", id,
+                sharedAction, FromStatus: existing.Status, ToStatus: nextStatus, Note: reason?.Trim(),
+                Before: SnapshotObject(before), After: SnapshotObject(await db.SnapshotAsync(id, token))), token);
             var updated = await LoadHeaderAsync(id, locked: false, token);
             return await BuildDetailAsync(updated, token);
         }, ct);
