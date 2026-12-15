@@ -6,6 +6,7 @@ using PortFlow.Pricing.Domain;
 using PortFlow.Pricing.Infrastructure;
 using PortFlow.Shared.Domain;
 using PortFlow.Shared.Events;
+using PortFlow.Shared.Outbox;
 using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Scheduling;
 using PortFlow.Shared.Security;
@@ -25,7 +26,9 @@ public sealed class PricingApproval(
     ICurrentUserProvider users,
     DomainEventPublisher events,
     EventMetadataFactory metadata,
-    PricingOptions options) : IApprovableDocumentHandler, IPriceListLifecycleApi
+    PricingOptions options,
+    PriceListExpiryRecipients expiryRecipients,
+    IEnumerable<DomainEventListenerRegistration> listeners) : IApprovableDocumentHandler, IPriceListLifecycleApi
 {
     public string DocumentType => "PRICE_LIST";
 
@@ -324,7 +327,8 @@ public sealed class PricingApproval(
         Guid? ScopeId,
         string Status,
         LocalDate? ValidTo,
-        Guid? CreatedBy);
+        Guid? CreatedBy,
+        Guid? OwnerDepartmentId);
 
     public static int? ResolveReminderThreshold(int daysLeft) => daysLeft switch
     {
@@ -344,7 +348,8 @@ public sealed class PricingApproval(
                        scope_id AS ScopeId,
                        status AS Status,
                        valid_to AS ValidTo,
-                       created_by AS CreatedBy
+                       created_by AS CreatedBy,
+                       owner_department_id AS OwnerDepartmentId
                 FROM pricing.price_list
                 WHERE id = @priceListId
                 FOR UPDATE",
@@ -370,9 +375,18 @@ public sealed class PricingApproval(
             if (inserted is null)
                 return false;
 
+            var recipients = await expiryRecipients.ResolveAsync(row.CreatedBy, row.OwnerDepartmentId, token);
+            if (recipients.Count > 0 &&
+                !listeners.Any(listener => listener.EventType.IsAssignableFrom(typeof(PriceListExpiryNotificationRequested))))
+                throw new InvalidOperationException("Price-list expiry requires a registered notification listener.");
+
             await events.PublishAsync(
                 new PriceListExpiringSoon(meta, row.Id, row.Code, row.ScopeId, validTo, daysLeft, row.CreatedBy),
                 token);
+            if (recipients.Count > 0)
+                await events.PublishAsync(
+                    new PriceListExpiryNotificationRequested(meta, row.Id, row.Code, validTo, daysLeft, threshold, recipients),
+                    token);
 
             return true;
         }, ct);
@@ -399,7 +413,8 @@ public sealed class PriceListExpiryReminderJob(
 {
     public string Name => "pricing-expiry-reminder";
 
-    public JobSchedule Schedule => JobSchedule.ByCron("0 0 8 * * *");
+    public JobSchedule Schedule { get; } =
+        JobSchedule.ByCron("0 0 8 * * *", TimeZoneInfo.FindSystemTimeZoneById("Asia/Ho_Chi_Minh"));
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {
