@@ -83,7 +83,8 @@ public sealed class ScheduledJobAdministration(
             throw new DomainException(SysErrorCode.SYS_NOT_FOUND, $"Scheduled job '{name}' not found");
 
         var elapsed = Stopwatch.StartNew();
-        if (!await locks.TryLockAsync(job.Name, job.LockAtMostFor, ct))
+        var lockOwner = await locks.TryAcquireAsync(job.Name, job.LockAtMostFor, ct);
+        if (lockOwner is null)
         {
             return new ScheduledJobRunResult(job.Name, "LOCKED", elapsed.ElapsedMilliseconds,
                 "Job đang được một tiến trình khác chạy.");
@@ -105,7 +106,7 @@ public sealed class ScheduledJobAdministration(
         }
         finally
         {
-            await locks.UnlockAsync(job.Name, job.LockAtLeastFor, CancellationToken.None);
+            await locks.UnlockAsync(job.Name, job.LockAtLeastFor, lockOwner, CancellationToken.None);
         }
     }
 

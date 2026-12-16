@@ -115,6 +115,29 @@ public sealed class NotificationRealtimeIT(IntegrationFixture fixture) : Integra
     }
 
     [Fact]
+    public async Task BrowserWebSocketQueryAccessTokenAuthenticatesAndReceivesNotifications()
+    {
+        var token = TestJwtIssuer.Bearer(SeedUser.SALES01).Split(' ')[1];
+        var client = Fixture.App.Server.CreateWebSocketClient();
+        using var socket = await client.ConnectAsync(
+            new Uri("ws://localhost" + NotificationHub.Path + "?access_token=" + Uri.EscapeDataString(token)), default);
+        await socket.SendAsync(Encoding.UTF8.GetBytes("{\"protocol\":\"json\",\"version\":1}\u001e"),
+            WebSocketMessageType.Text, true, default);
+        var handshake = await Receive(socket);
+        Assert.Contains("{}", handshake);
+
+        var source = Metadata();
+        var e = new DocumentApproved(source, Guid.NewGuid(), "CONTRACT", Guid.NewGuid(), SeedUser.SALES01.Id, false, DocumentSummary.Empty());
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        var tx = scope.ServiceProvider.GetRequiredService<ITransactionRunner>();
+        var handler = scope.ServiceProvider.GetRequiredService<PortFlow.Notification.Application.DocumentApprovedNotificationHandler>();
+        await tx.ExecuteAsync(ct => handler.HandleAsync(e, ct));
+
+        var frame = await Receive(socket);
+        Assert.Contains("NotificationCreated", frame);
+    }
+
+    [Fact]
     public void WorkerRegistersTopologyButNeverConsumesRealtimeQueue()
     {
         var services = new ServiceCollection();

@@ -518,6 +518,36 @@ public sealed class ContractReminderWriterIT(IntegrationFixture fixture) : Integ
             """, new { id, eventType = EventType }))
         .Select(payload => JsonSerializer.Deserialize<ContractExpiringSoon>(payload, JsonConfig.Options)!).ToArray();
 
+    [Fact]
+    public async Task StaleLockOwnerCannotUnlockNewerAcquisitionOnSameHost()
+    {
+        var lockName = "job-lock-" + Guid.NewGuid().ToString("N")[..12];
+        var locks = Fixture.App.Services.GetRequiredService<JobLockProvider>();
+
+        var owner1 = await locks.TryAcquireAsync(lockName, TimeSpan.FromMinutes(5), default);
+        Assert.NotNull(owner1);
+        Assert.Null(await locks.TryAcquireAsync(lockName, TimeSpan.FromMinutes(5), default));
+
+        // Simulate run 1 exceeding lockAtMostFor so run 2 on the same host acquires a new lock.
+        await ExecuteAsync("UPDATE shared.shedlock SET lock_until = now() - interval '1 second' WHERE name=@lockName",
+            new { lockName });
+        var owner2 = await locks.TryAcquireAsync(lockName, TimeSpan.FromMinutes(5), default);
+        Assert.NotNull(owner2);
+        Assert.NotEqual(owner1, owner2);
+
+        // Stale run 1 finishing must NOT unlock run 2's active lock.
+        await locks.UnlockAsync(lockName, TimeSpan.Zero, owner1!, default);
+        Assert.Null(await locks.TryAcquireAsync(lockName, TimeSpan.FromMinutes(5), default));
+        Assert.True(await ScalarAsync<bool>(
+            "SELECT lock_until > now() AND locked_by = @owner2 FROM shared.shedlock WHERE name=@lockName",
+            new { lockName, owner2 }));
+
+        // Run 2 unlocking with its own token releases the lock properly.
+        await locks.UnlockAsync(lockName, TimeSpan.Zero, owner2!, default);
+        Assert.True(await ScalarAsync<bool>(
+            "SELECT lock_until <= now() FROM shared.shedlock WHERE name=@lockName", new { lockName }));
+    }
+
     private static string Number(Guid id) => $"F11-{id:N}";
 }
 

@@ -47,7 +47,9 @@ public static class NotificationModule
                     var request = context.HttpContext.Request;
                     if (string.IsNullOrEmpty(context.Token) && !request.Headers.ContainsKey("Authorization") &&
                         request.Path == NotificationHub.Path &&
-                        (context.HttpContext.WebSockets.IsWebSocketRequest || request.Headers.Accept == "text/event-stream"))
+                        (context.HttpContext.WebSockets.IsWebSocketRequest ||
+                         string.Equals(request.Headers.Upgrade.ToString(), "websocket", StringComparison.OrdinalIgnoreCase) ||
+                         request.Headers.Accept == "text/event-stream"))
                         context.Token = request.Query["access_token"];
                 };
             });

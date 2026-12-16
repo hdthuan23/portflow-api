@@ -128,6 +128,7 @@ public static class SharedModule
             app.UseMiddleware<ApiDisabledMiddleware>();
         }
         app.UsePortFlowCors();
+        app.UseWebSockets();
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapActuator();

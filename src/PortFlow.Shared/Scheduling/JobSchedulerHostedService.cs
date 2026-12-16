@@ -57,7 +57,8 @@ internal sealed class JobSchedulerHostedService(
         using var logScope = log.BeginScope(new Dictionary<string, object> { [CorrelationId.LogKey] = cid });
         try
         {
-            if (!await locks.TryLockAsync(job.Name, job.LockAtMostFor, ct))
+            var lockOwner = await locks.TryAcquireAsync(job.Name, job.LockAtMostFor, ct);
+            if (lockOwner is null)
             {
                 log.LogDebug("Job {Job} is locked by another instance", job.Name);
                 return;
@@ -68,7 +69,7 @@ internal sealed class JobSchedulerHostedService(
             }
             finally
             {
-                await locks.UnlockAsync(job.Name, job.LockAtLeastFor, CancellationToken.None);
+                await locks.UnlockAsync(job.Name, job.LockAtLeastFor, lockOwner, CancellationToken.None);
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
