@@ -7,6 +7,8 @@ using NotificationEntity = PortFlow.Notification.Domain.Notification;
 
 namespace PortFlow.Notification.Infrastructure;
 
+public enum NotificationReadFilter { All, Unread, Read }
+
 public sealed class NotificationStore(DbSession session, NotificationDbContext db)
 {
     // Specific conflict target: unrelated uniqueness/DB errors must propagate.
@@ -22,19 +24,23 @@ public sealed class NotificationStore(DbSession session, NotificationDbContext d
             """, notification, session.Transaction, cancellationToken: ct)) == 1;
     }
 
-    public async Task<PageResponse<NotificationItem>> ListAsync(Guid recipientUserId, bool unreadOnly,
+    public async Task<PageResponse<NotificationItem>> ListAsync(Guid recipientUserId, NotificationReadFilter filter,
         int page, int size, CancellationToken ct = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(page);
         ArgumentOutOfRangeException.ThrowIfLessThan(size, 1);
         var query = db.Notifications.AsNoTracking().Where(n => n.RecipientUserId == recipientUserId);
+        var unreadOnly = filter == NotificationReadFilter.Unread;
+        var readOnly = filter == NotificationReadFilter.Read;
         if (unreadOnly) query = query.Where(n => n.ReadAt == null);
+        if (readOnly) query = query.Where(n => n.ReadAt != null);
         var total = await query.LongCountAsync(ct);
         // PostgreSQL OFFSET accepts bigint; avoid overflowing page * size.
         var offset = (long)page * size;
         var rows = await db.Notifications.FromSqlInterpolated($"""
             SELECT * FROM notification.notification
             WHERE recipient_user_id = {recipientUserId} AND (NOT {unreadOnly} OR read_at IS NULL)
+              AND (NOT {readOnly} OR read_at IS NOT NULL)
             ORDER BY created_at DESC, id DESC LIMIT {size} OFFSET {offset}
             """).AsNoTracking().ToListAsync(ct);
         return new(rows.Select(n => new NotificationItem(n.Id, n.Type, n.Title, n.Body, n.Link,

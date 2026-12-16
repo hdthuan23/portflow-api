@@ -25,9 +25,11 @@ public static class NotificationModule
         services.AddDomainEventListener<DocumentApproved, DocumentApprovedNotificationHandler>();
         services.AddDomainEventListener<DocumentRejected, DocumentRejectedNotificationHandler>();
         services.AddDomainEventListener<RevisionRequested, RevisionRequestedNotificationHandler>();
-        services.AddDomainEventListener<PriceListExpiryNotificationRequested, PriceListExpiryNotificationHandler>();
         services.AddDomainEventListener<SigningCompleted, ContractSigningNotificationHandler<SigningCompleted>>();
         services.AddDomainEventListener<SigningFailed, ContractSigningNotificationHandler<SigningFailed>>();
+        services.AddDomainEventListener<ContractExpiringSoon, ContractExpiringSoonNotificationHandler>();
+        services.AddDomainEventListener<PriceListExpiryNotificationRequested, PriceListExpiryNotificationHandler>();
+        services.AddDomainEventListener<SigningNeedsManualRetry, SigningNeedsManualRetryNotificationHandler>();
         services.AddConsumerQueue(NotificationRealtimeConsumer.Queue, "notification.created");
         if (serveApi)
         {

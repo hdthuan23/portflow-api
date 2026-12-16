@@ -1,5 +1,6 @@
 using PortFlow.Notification;
 using PortFlow.Notification.Realtime;
+using PortFlow.Host.F11;
 using PortFlow.Billing;
 using PortFlow.Contract;
 using PortFlow.Customer;
@@ -8,6 +9,7 @@ using PortFlow.Pricing.Infrastructure;
 using PortFlow.Pricing;
 using PortFlow.Shared;
 using PortFlow.Shared.Config;
+using PortFlow.Shared.Scheduling;
 using PortFlow.Workflow;
 using PortFlow.ESign;
 using PortFlow.Volume;
@@ -37,6 +39,11 @@ builder.AddPortFlowPricing();
 builder.AddPortFlowBilling();
 builder.AddPortFlowVolume();
 builder.AddPortFlowAudit();
+
+builder.Services.AddScoped<IContractReminderWriter, ContractReminderWriter>();
+builder.Services.AddScheduledJob<ContractReminderJob>();
+builder.Services.AddSingleton<ScheduledJobAdministration>();
+builder.Services.AddControllers().AddApplicationPart(typeof(SchedulerAdminController).Assembly);
 
 var app = builder.Build();
 app.UsePortFlowShared();

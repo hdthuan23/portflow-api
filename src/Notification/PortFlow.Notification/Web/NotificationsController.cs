@@ -15,9 +15,22 @@ public sealed class NotificationsController(NotificationStore store, ICurrentUse
 {
     [HttpGet]
     public Task<PageResponse<NotificationItem>> List([FromQuery] int page = 0, [FromQuery] int size = 20,
-        [FromQuery] bool unreadOnly = false) =>
-        store.ListAsync(users.Current().Id, unreadOnly, Math.Max(page, 0), Math.Clamp(size, 1, 100),
+        [FromQuery] bool unreadOnly = false, [FromQuery] string? filter = null)
+    {
+        // Explicit filter takes precedence over the legacy flag.
+        var readFilter = filter?.ToLowerInvariant() switch
+        {
+            "all" => NotificationReadFilter.All,
+            "unread" => NotificationReadFilter.Unread,
+            "read" => NotificationReadFilter.Read,
+            null when !Request.Query.ContainsKey("filter") =>
+                unreadOnly ? NotificationReadFilter.Unread : NotificationReadFilter.All,
+            _ => throw new DomainException(SysErrorCode.SYS_VALIDATION, "filter must be all, unread or read")
+        };
+
+        return store.ListAsync(users.Current().Id, readFilter, Math.Max(page, 0), Math.Clamp(size, 1, 100),
             HttpContext.RequestAborted);
+    }
 
     [HttpGet("unread-count")]
     public async Task<UnreadCountResponse> UnreadCount() =>
