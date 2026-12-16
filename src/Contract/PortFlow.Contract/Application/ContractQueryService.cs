@@ -1,3 +1,5 @@
+using Dapper;
+using PortFlow.Shared.Persistence;
 using Microsoft.EntityFrameworkCore;
 
 using NodaTime;
@@ -12,7 +14,7 @@ using PortFlow.Shared.Time;
 
 namespace PortFlow.Contract.Application;
 
-public sealed class ContractQueryService(ContractDbContext db, ContractReadRepository reads, IBusinessClock clock, ContractCustomerQuery customerReads, ContractTargetQuery targets) : IContractQuery
+public sealed class ContractQueryService(ContractDbContext db, ContractReadRepository reads, IBusinessClock clock, ContractCustomerQuery customerReads, ContractTargetQuery targets, DbSession session) : IContractQuery
 {
     public Task<IReadOnlyList<ContractTarget>> SearchAsync(string? q, Guid? department, CancellationToken ct = default) => targets.SearchAsync(q, department, ct);
     public Task<ContractTarget?> FindAsync(Guid id, CancellationToken ct = default) => targets.FindAsync(id, ct);
@@ -26,6 +28,27 @@ public sealed class ContractQueryService(ContractDbContext db, ContractReadRepos
     public Task<PageResponse<CustomerContract>> ListByCustomerAsync(Guid id, ICurrentUser actor, int page, int size, CancellationToken ct = default) => customerReads.ListByCustomerAsync(id, actor, page, size, ct);
     public Task<IReadOnlyList<Guid>> IdsByCustomerAsync(Guid id, ICurrentUser actor, CancellationToken ct = default) => customerReads.IdsByCustomerAsync(id, actor, ct);
     public Task<ContractSummary?> GetSummaryAsync(Guid id, CancellationToken ct = default) => reads.SummaryAsync(id, ct);
+    public Task<Guid?> GetAddendumParentAsync(Guid id, CancellationToken ct = default) =>
+        db.Addenda.AsNoTracking().Where(a => a.Id == id).Select(a => (Guid?)a.ContractId).SingleOrDefaultAsync(ct);
+
+    public Task<Guid?> GetNotificationOwnerAsync(Guid id, CancellationToken ct = default) =>
+        db.Contracts.AsNoTracking().Where(c => c.Id == id)
+            .Select(c => c.SubmitterId ?? (Guid?)c.CreatedBy).SingleOrDefaultAsync(ct);
+
+    public async Task<IReadOnlyList<DateRange>> GetEffectivePeriodsAsync(Guid id, DateRange period, CancellationToken ct = default)
+    {
+        var end = period.ToInclusive ?? throw new ArgumentException("A finite period is required", nameof(period));
+        if (session.InTransaction)
+        {
+            // Keep the activation evidence and applied addenda stable during a consumer write.
+            await (await session.OpenAsync(ct)).ExecuteAsync(new CommandDefinition(
+                "SELECT id FROM contract.contract WHERE id=@id FOR SHARE", new { id },
+                session.Transaction, cancellationToken: ct));
+        }
+        var periods = await EffectivePeriodsAsync(id, period.From, end, ct);
+        return periods.Select(p => new DateRange(p.ValidFrom, p.ValidTo).Intersect(period)!).ToArray();
+    }
+
     internal async Task<IReadOnlyList<ContractActivePeriod>> EffectivePeriodsAsync(Guid id, LocalDate from, LocalDate to, CancellationToken ct = default)
     {
         await EnsureReadyAsync(id, to, ct);
@@ -33,7 +56,7 @@ public sealed class ContractQueryService(ContractDbContext db, ContractReadRepos
         if (c is null) return [];
         var periods = await db.ActivePeriods.AsNoTracking().Where(p => p.ContractId == id).OrderBy(p => p.ValidFrom).ToListAsync(ct);
         if (periods.Count == 0 && (c.Status is "ACTIVE" or "EXPIRED" || c.Status == "CANCELLED" && await db.Contracts.AnyAsync(x => x.Id == id && x.ActivatedAt != null, ct)))
-            throw ContractTimeline.Missing("Verified historical activation periods are missing");
+            throw ContractTimeline.Missing("Thiếu lịch sử hiệu lực đã xác minh của hợp đồng.");
         return periods.Where(p => p.ValidFrom <= to && p.ValidTo >= from).ToList();
     }
     public async Task<bool> IsActiveThroughoutAsync(Guid id, DateRange period, CancellationToken ct = default)
@@ -53,7 +76,7 @@ public sealed class ContractQueryService(ContractDbContext db, ContractReadRepos
     {
         var through = day < clock.Today() ? day : clock.Today();
         if (await db.Addenda.AsNoTracking().AnyAsync(a => a.ContractId == id && a.Status == AddendumStatus.APPROVED && a.EffectiveFrom <= through, ct))
-            throw ContractTimeline.Missing("Approved due addenda must be applied before querying complete terms/periods");
+            throw ContractTimeline.Missing("Cần áp dụng các phụ lục đã duyệt và đến ngày hiệu lực để xác định đầy đủ điều khoản.");
     }
     public async Task<ContractTermsDto?> GetTermsAtAsync(Guid id, LocalDate? date, CancellationToken ct = default)
     {

@@ -8,7 +8,7 @@ using NodaTime;
 using PortFlow.ESign.Api;
 using PortFlow.ESign.Domain;
 using PortFlow.ESign.Infrastructure;
-using PortFlow.Audit;
+using PortFlow.Shared.Audit;
 using PortFlow.Shared.Events;
 using PortFlow.Shared.Id;
 using PortFlow.Shared.Persistence;

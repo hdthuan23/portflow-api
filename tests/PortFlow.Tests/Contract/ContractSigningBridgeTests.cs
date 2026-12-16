@@ -1,3 +1,4 @@
+using PortFlow.Shared.Audit;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using NodaTime;
@@ -89,6 +90,7 @@ public sealed class ContractSigningBridgeTests
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "test" });
         builder.Configuration["Portflow:ESign:DocumentTypes:0"] = "CONTRACT";
         builder.AddPortFlowShared();
+        builder.Services.AddSingleton(Substitute.For<IAuditAppender>());
         builder.AddPortFlowESign();
         PortFlow.Contract.ContractModule.AddPortFlowContract(builder);
         builder.Services.AddSingleton(Substitute.For<ICustomerQuery>());

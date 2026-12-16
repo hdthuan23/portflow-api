@@ -53,11 +53,18 @@ public sealed class AddendumController(AddendumCommandService addenda, IUserDire
 
     [HttpPost("addenda/{id:guid}/cancel"), Idempotent, RequirePermission(Permission.ADDENDUM_CREATE)]
     public async Task<ActionResult<AddendumResponse>> Cancel(Guid id, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ContractController.ReasonRequest? request) => Ok(await ResponseAsync(await addenda.CancelAsync(current.Current(), id, request?.Reason, Ct)));
-    private async Task<AddendumResponse> ResponseAsync(Addendum a) => AddendumResponse.Of(a, current.Current(),
-        await addenda.ActionsAsync(a, current.Current(), Ct), await attachments.ListAsync("ADDENDUM", a.Id, Ct));
+    private async Task<AddendumResponse> ResponseAsync(Addendum a)
+    {
+        var user = current.Current();
+        var files = await attachments.ListAsync("ADDENDUM", a.Id, Ct);
+        var (actions, submitBlock) = await addenda.ActionsAsync(a, user, files.Count, Ct);
+        return AddendumResponse.Of(a, user, actions, files) with { SubmitBlock = submitBlock };
+    }
     public sealed record AddendumRequest(AddendumType? Type, LocalDate? EffectiveFrom, Dictionary<string, JsonElement>? Changes);
     public sealed record AddendumResponse(Guid Id, Guid ContractId, string Number, AddendumType Type, LocalDate EffectiveFrom, AddendumChanges Changes, string Status, int Revision, Guid? SubmitterId, Instant? AppliedAt, string? CancelReason, long? Version, Instant CreatedAt, Instant UpdatedAt, IReadOnlyList<string> AllowedActions, IReadOnlyList<AttachmentRef> Attachments)
     {
+        public AddendumSubmitBlock? SubmitBlock { get; init; }
+
         public static AddendumResponse Of(Addendum a, ICurrentUser user, IReadOnlyList<string>? actions = null, IReadOnlyList<AttachmentRef>? files = null) => new(a.Id, a.ContractId, a.Number, a.Type, a.EffectiveFrom, a.Changes, a.Status.ToString(), a.Revision, a.SubmitterId, a.AppliedAt, a.CancelReason, a.Version, a.CreatedAt, a.UpdatedAt, actions ?? AddendumCommandService.AllowedActions(a, user), files ?? []);
     }
 }

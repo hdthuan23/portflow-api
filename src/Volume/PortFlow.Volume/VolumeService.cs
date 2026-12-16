@@ -1,5 +1,9 @@
+using ContractHistory = PortFlow.Contract.Api.IContractQuery;
+using NodaTime;
+using PortFlow.Shared.Domain;
+using PortFlow.Shared.Time;
 using Microsoft.EntityFrameworkCore;
-using PortFlow.Audit;
+using PortFlow.Shared.Audit;
 using PortFlow.Shared.Security;
 using PortFlow.Shared.Persistence;
 using Npgsql;
@@ -35,25 +39,29 @@ public interface IVolumePeriodGuard
     Task ReleaseHoldAsync(Guid periodId, Guid sheetId, CancellationToken ct = default);
 }
 
-public sealed record ContractSnapshot(Guid Id, Guid CustomerId, DateOnly EffectiveFrom, DateOnly EffectiveTo, string Status);
 public sealed record ContractOption(Guid ContractId, string ContractNumber, Guid CustomerId, string CustomerName, DateOnly EffectiveFrom, DateOnly EffectiveTo);
 public interface IContractQuery
 {
-    Task<ContractSnapshot?> GetActiveAsync(Guid contractId, CancellationToken ct);
     Task<IReadOnlyList<ContractOption>> ListActiveOptionsAsync(CancellationToken ct);
     Task<IReadOnlyDictionary<Guid, PeriodContractMetadata>> GetPeriodMetadataAsync(IReadOnlyCollection<Guid> contractIds, CancellationToken ct);
 }
 
-public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, IServiceCatalogQuery catalog, IContractQuery contracts, IAuditAppender audit, ICurrentUserProvider users) : IVolumePeriodGuard
+public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, IServiceCatalogQuery catalog, IContractQuery contracts, ContractHistory history, VolumeContractRecords eligibility,
+    IAuditAppender audit, ICurrentUserProvider users) : IVolumePeriodGuard
 {
     public Task<PeriodResponse> CreateAsync(CreatePeriodRequest request, Guid? actor, CancellationToken ct) => tx.ExecuteAsync(async token =>
     {
         var current = actor ?? users.Current().Id;
-        var contract = await contracts.GetActiveAsync(request.ContractId, token)
+        if (request.PeriodFrom > request.PeriodTo)
+            throw VolumeErrors.Exception(VolumeErrors.PeriodOutsideContract);
+        var range = new DateRange(LocalDate.FromDateOnly(request.PeriodFrom), LocalDate.FromDateOnly(request.PeriodTo));
+        var active = await history.GetEffectivePeriodsAsync(request.ContractId, range, token);
+        var contract = await history.GetSummaryAsync(request.ContractId, token)
             ?? throw VolumeErrors.Exception(VolumeErrors.ContractNotBillable);
-        if (contract.CustomerId != request.CustomerId ||
-            request.PeriodFrom < contract.EffectiveFrom ||
-            request.PeriodTo > contract.EffectiveTo)
+        if (active.Count == 0)
+            throw VolumeErrors.Exception(VolumeErrors.ContractNotBillable, "Kỳ không giao với đoạn hiệu lực thực tế của hợp đồng.");
+        if (contract.CustomerId != request.CustomerId || range.From < contract.EffectiveFrom ||
+            range.ToInclusive > contract.EffectiveTo)
             throw VolumeErrors.Exception(VolumeErrors.PeriodOutsideContract);
         var overlaps = await db.Periods.AnyAsync(x =>
             x.ContractId == request.ContractId &&
@@ -101,12 +109,13 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
             .SingleOrDefaultAsync(token) ?? throw VolumeErrors.Exception(VolumeErrors.PeriodNotFound);
         if (!period.CanEdit) throw VolumeErrors.Exception(VolumeErrors.PeriodLocked);
         if (requests.Count == 0) return new BatchResult(0, 0);
+        var eligible = await eligibility.LoadAsync(period, token);
         var inserted = 0; var updated = 0;
         foreach (var r in requests)
         {
             if (r.Source == VolumeRecordSource.IMPORT || r.ImportBatchId is not null)
                 throw VolumeErrors.Invalid("Import records must be written through the two-phase import API");
-            if (r.OccurredOn < period.PeriodFrom || r.OccurredOn > period.PeriodTo) throw VolumeErrors.Exception(VolumeErrors.DateOutOfPeriod);
+            eligible.Require(r.OccurredOn, r.ServiceCode);
             var expectedUom = await catalog.GetUomAsync(r.ServiceCode, token);
             if (expectedUom is null) throw VolumeErrors.Exception(VolumeErrors.UnknownService);
             if (!string.Equals(expectedUom, r.Uom, StringComparison.OrdinalIgnoreCase))
@@ -137,6 +146,13 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
         var p = await db.Periods
             .FromSqlInterpolated($"SELECT * FROM volume.volume_period WHERE id = {id} FOR UPDATE")
             .SingleOrDefaultAsync(token) ?? throw VolumeErrors.Exception(VolumeErrors.PeriodNotFound);
+        var eligible = await eligibility.LoadAsync(p, token);
+        if (!eligible.HasActiveDates)
+            throw VolumeErrors.Exception(VolumeErrors.ContractNotBillable, "Kỳ không giao với đoạn hiệu lực thực tế của hợp đồng.");
+        var records = await db.Records.Where(x => x.PeriodId == id)
+            .Select(x => new { x.OccurredOn, x.ServiceCode }).ToListAsync(token);
+        foreach (var record in records)
+            eligible.Require(record.OccurredOn, record.ServiceCode);
         var from = p.Status.ToString();
         p.Lock(actor, DateTimeOffset.UtcNow, await db.Records.AnyAsync(x => x.PeriodId == id && x.Status == VolumeRecordStatus.PENDING_RECONCILE, token));
         db.LockHistory.Add(new PeriodLockHistory(id, "LOCK", p.LockSeq, actor, null, null));
@@ -242,7 +258,7 @@ public sealed class ServiceCatalogQuery(DbSession session) : IServiceCatalogQuer
     }
 }
 
-public sealed class ContractQuery(DbSession session) : IContractQuery
+public sealed class ContractQuery(DbSession session, IBusinessClock clock) : IContractQuery
 {
     public async Task<IReadOnlyDictionary<Guid, PeriodContractMetadata>> GetPeriodMetadataAsync(
         IReadOnlyCollection<Guid> contractIds, CancellationToken ct)
@@ -268,96 +284,26 @@ public sealed class ContractQuery(DbSession session) : IContractQuery
     public async Task<IReadOnlyList<ContractOption>> ListActiveOptionsAsync(CancellationToken ct)
     {
         var list = new List<ContractOption>();
-        try
+        await session.OpenAsync(ct);
+        await using var command = session.Connection.CreateCommand();
+        command.Transaction = session.Transaction;
+        command.CommandText = """
+            SELECT c.id, c.number, c.customer_id, COALESCE(cust.name, 'Khách hàng'), c.effective_from, c.effective_to
+            FROM contract.contract c
+            LEFT JOIN customer.customer cust ON cust.id = c.customer_id
+            WHERE c.status = 'ACTIVE' AND EXISTS (
+                SELECT 1 FROM contract.contract_active_period p
+                WHERE p.contract_id = c.id AND @today BETWEEN p.valid_from AND p.valid_to
+            )
+            ORDER BY c.number
+            """;
+        command.Parameters.Add(new NpgsqlParameter("today", clock.Today()));
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
         {
-            await session.OpenAsync(ct);
-            await using var command = session.Connection.CreateCommand();
-            command.Transaction = session.Transaction;
-            command.CommandText = """
-                SELECT c.id, c.number, c.customer_id, COALESCE(cust.name, 'Khách hàng') as customer_name, c.effective_from, c.effective_to
-                FROM contract.contract c
-                LEFT JOIN customer.customer cust ON c.customer_id = cust.id
-                WHERE c.status = 'ACTIVE'
-                ORDER BY c.number
-                """;
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                list.Add(new ContractOption(
-                    reader.GetGuid(0),
-                    reader.GetString(1),
-                    reader.GetGuid(2),
-                    reader.GetString(3),
-                    DateOnly.FromDateTime(reader.GetDateTime(4)),
-                    DateOnly.FromDateTime(reader.GetDateTime(5))));
-            }
+            list.Add(new(reader.GetGuid(0), reader.GetString(1), reader.GetGuid(2), reader.GetString(3),
+                reader.GetFieldValue<DateOnly>(4), reader.GetFieldValue<DateOnly>(5)));
         }
-        catch
-        {
-            // Fallback for detached or mock test environments
-        }
-
-        if (list.Count == 0)
-        {
-            list.Add(new ContractOption(
-                Guid.Parse("0192f0c0-0000-7000-8000-000000000101"),
-                "HD-2026-900101",
-                Guid.Parse("0192f0b0-0000-7000-8000-000000000001"),
-                "Công ty TNHH Vận tải Biển Xanh",
-                new DateOnly(2026, 1, 1),
-                new DateOnly(2026, 12, 31)));
-            list.Add(new ContractOption(
-                Guid.Parse("0192f0c0-0000-7000-8000-000000000102"),
-                "HD-2026-900102",
-                Guid.Parse("0192f0b0-0000-7000-8000-000000000002"),
-                "Công ty CP Logistics Sao Mai",
-                new DateOnly(2026, 6, 1),
-                new DateOnly(2027, 5, 31)));
-        }
-
         return list;
-    }
-
-    public async Task<ContractSnapshot?> GetActiveAsync(Guid contractId, CancellationToken ct)
-    {
-        try
-        {
-            await session.OpenAsync(ct);
-            await using var command = session.Connection.CreateCommand();
-            command.Transaction = session.Transaction;
-            command.CommandText = """
-                SELECT id, customer_id, effective_from, effective_to, status
-                FROM contract.contract
-                WHERE id = @id AND status = 'ACTIVE'
-                """;
-            command.Parameters.Add(new NpgsqlParameter("id", contractId));
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            if (await reader.ReadAsync(ct))
-            {
-                return new ContractSnapshot(
-                    reader.GetGuid(0),
-                    reader.GetGuid(1),
-                    DateOnly.FromDateTime(reader.GetDateTime(2)),
-                    DateOnly.FromDateTime(reader.GetDateTime(3)),
-                    reader.GetString(4));
-            }
-        }
-        catch
-        {
-            // Fallback for detached or mock test environments
-        }
-
-        // Demo fallback contract for testing when contract table is empty
-        if (contractId == Guid.Parse("0192f0c0-0000-7000-8000-000000000101"))
-        {
-            return new ContractSnapshot(
-                contractId,
-                Guid.Parse("0192f0b0-0000-7000-8000-000000000001"),
-                new DateOnly(2026, 1, 1),
-                new DateOnly(2026, 12, 31),
-                "ACTIVE");
-        }
-
-        return null;
     }
 }

@@ -1,3 +1,4 @@
+using PortFlow.ESign.Api;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.SignalR;
@@ -25,6 +26,8 @@ public static class NotificationModule
         services.AddDomainEventListener<DocumentRejected, DocumentRejectedNotificationHandler>();
         services.AddDomainEventListener<RevisionRequested, RevisionRequestedNotificationHandler>();
         services.AddDomainEventListener<PriceListExpiryNotificationRequested, PriceListExpiryNotificationHandler>();
+        services.AddDomainEventListener<SigningCompleted, ContractSigningNotificationHandler<SigningCompleted>>();
+        services.AddDomainEventListener<SigningFailed, ContractSigningNotificationHandler<SigningFailed>>();
         services.AddConsumerQueue(NotificationRealtimeConsumer.Queue, "notification.created");
         if (serveApi)
         {

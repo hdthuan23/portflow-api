@@ -6,7 +6,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
-using PortFlow.Audit;
+using PortFlow.Shared.Audit;
 using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Security;
 
@@ -21,6 +21,7 @@ public sealed class VolumeImportService(
     ITransactionRunner tx,
     IServiceCatalogQuery catalog,
     IAuditAppender audit,
+    VolumeContractRecords eligibility,
     ICurrentUserProvider users)
 {
     private const long MaxFileBytes = 10L * 1024 * 1024;
@@ -54,6 +55,7 @@ public sealed class VolumeImportService(
         if (duplicateImportExists)
             throw VolumeErrors.Exception(VolumeErrors.ImportDuplicateFile);
 
+        var eligible = await eligibility.LoadAsync(period, ct);
         var errors = new List<VolumeImportError>();
         var staged = new List<RecordRequest>();
         var references = new HashSet<string>(StringComparer.Ordinal);
@@ -83,6 +85,10 @@ public sealed class VolumeImportService(
             else if (occurredOn < period.PeriodFrom || occurredOn > period.PeriodTo)
                 rowErrors.Add(new(rowNumber, "occurredOn", "VOL_DATE_OUT_OF_PERIOD",
                     $"Date must be between {period.PeriodFrom:yyyy-MM-dd} and {period.PeriodTo:yyyy-MM-dd}", rawDate));
+            else if (!eligible.DateIsActive(occurredOn))
+                rowErrors.Add(new(rowNumber, "occurredOn", "VOL_DATE_OUT_OF_PERIOD", "Ngày này nằm ngoài hiệu lực hợp đồng.", rawDate));
+            else if (expectedUom is not null && !eligible.ServiceApplies(serviceCode, occurredOn))
+                rowErrors.Add(new(rowNumber, "serviceCode", "VOL_UNKNOWN_SERVICE", "Dịch vụ chưa thuộc hợp đồng vào ngày này.", serviceCode));
 
             if (!decimal.TryParse(rawQuantity, NumberStyles.Number, CultureInfo.InvariantCulture, out var quantity)
                 || quantity <= 0 || decimal.Round(quantity, 3) != quantity)
@@ -123,10 +129,12 @@ public sealed class VolumeImportService(
         if (!period.CanEdit) throw VolumeErrors.Exception(VolumeErrors.PeriodLocked);
 
         var records = JsonSerializer.Deserialize<List<RecordRequest>>(batch.StagedRows, JsonOptions) ?? [];
+        var eligible = await eligibility.LoadAsync(period, token);
         var inserted = 0;
         var updated = 0;
         foreach (var request in records)
         {
+            eligible.Require(request.OccurredOn, request.ServiceCode);
             var expectedUom = await catalog.GetUomAsync(request.ServiceCode, token);
             if (expectedUom is null) throw VolumeErrors.Exception(VolumeErrors.UnknownService);
             if (!string.Equals(expectedUom, request.Uom, StringComparison.OrdinalIgnoreCase))

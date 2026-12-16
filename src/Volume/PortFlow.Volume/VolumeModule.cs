@@ -9,6 +9,7 @@ public static class VolumeModule
     public static WebApplicationBuilder AddPortFlowVolume(this WebApplicationBuilder builder)
     {
         builder.Services.AddPortFlowDbContext<VolumeDbContext>();
+        builder.Services.AddScoped<VolumeContractRecords>();
         builder.Services.AddScoped<VolumeService>();
         builder.Services.AddScoped<VolumeExtendedService>();
         builder.Services.AddScoped<VolumeImportService>();

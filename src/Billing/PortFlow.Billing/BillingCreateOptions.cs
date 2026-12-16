@@ -61,23 +61,29 @@ public sealed class BillingCreateOptionsController(DbSession session, BillingSer
         [FromQuery] Guid? periodId, CancellationToken ct)
     {
         var connection = await session.OpenAsync(ct);
+        var eligiblePeriods = (await connection.QueryAsync<BillingPeriodOption>(new CommandDefinition("""
+            SELECT p.id AS "Id", p.contract_id AS "ContractId",
+                   p.period_from::text AS "PeriodFrom", p.period_to::text AS "PeriodTo",
+                   p.lock_seq AS "LockSeq", p.status AS "Status"
+            FROM volume.volume_period p
+            WHERE p.status='LOCKED'
+              AND EXISTS (SELECT 1 FROM contract.contract_active_period active
+                  WHERE active.contract_id=p.contract_id AND active.valid_from<=p.period_to AND active.valid_to>=p.period_from)
+              AND NOT EXISTS (SELECT 1 FROM billing.payment_sheet b WHERE b.contract_id=p.contract_id
+                  AND b.period_id=p.id AND b.kind='ORIGINAL' AND b.status<>'REJECTED')
+            ORDER BY p.period_from DESC
+            """, cancellationToken: ct))).AsList();
+        var eligibleContractIds = eligiblePeriods.Select(p => p.ContractId).Distinct().ToArray();
         var contracts = (await connection.QueryAsync<BillingContractOption>(new CommandDefinition("""
             SELECT c.id AS "Id", c.number AS "Number", c.title AS "Title",
                    customer.name AS "CustomerName", c.effective_from::text AS "EffectiveFrom",
                    c.effective_to::text AS "EffectiveTo", c.currency AS "Currency"
             FROM contract.contract c JOIN customer.customer customer ON customer.id=c.customer_id
-            WHERE c.status='ACTIVE' ORDER BY c.number
-            """, cancellationToken: ct))).AsList();
-        var periods = (await connection.QueryAsync<BillingPeriodOption>(new CommandDefinition("""
-            SELECT p.id AS "Id", p.contract_id AS "ContractId",
-                   p.period_from::text AS "PeriodFrom", p.period_to::text AS "PeriodTo",
-                   p.lock_seq AS "LockSeq", p.status AS "Status"
-            FROM volume.volume_period p
-            WHERE p.status='LOCKED' AND (@contractId IS NULL OR p.contract_id=@contractId)
-              AND NOT EXISTS (SELECT 1 FROM billing.payment_sheet b WHERE b.contract_id=p.contract_id
-                  AND b.period_id=p.id AND b.kind='ORIGINAL' AND b.status<>'REJECTED')
-            ORDER BY p.period_from DESC
-            """, new { contractId }, cancellationToken: ct))).AsList();
+            WHERE c.id=ANY(@eligibleContractIds) OR (c.status='ACTIVE' AND EXISTS (
+                SELECT 1 FROM contract.contract_active_period active WHERE active.contract_id=c.id))
+            ORDER BY c.number
+            """, new { eligibleContractIds }, cancellationToken: ct))).AsList();
+        var periods = contractId is { } id ? eligiblePeriods.Where(p => p.ContractId == id).ToArray() : eligiblePeriods.ToArray();
         IReadOnlyList<LineRow> preview = contractId is { } selectedContract && periodId is { } selectedPeriod
             ? await billing.PreviewAsync(selectedContract, selectedPeriod, ct) : [];
         var priceIds = preview.Select(line => line.PriceListId!.Value).Distinct().ToArray();

@@ -1,3 +1,4 @@
+using PortFlow.Shared.Audit;
 using PortFlow.Contract.Api.Events;
 using PortFlow.ESign.Api;
 using PortFlow.Pricing.Api;
@@ -36,7 +37,7 @@ public sealed class AuditDomainEventListener<TEvent>(IAuditAppender appender) : 
             ContractApproved e => Record(e, "CONTRACT", e.ContractId, "CONTRACT", e.ContractId,
                 "CONTRACT_APPROVED", from: "UNDER_REVIEW", to: "APPROVED", payload: new { e.Number, e.RequiresESign }),
             ContractActivated e => Record(e, "CONTRACT", e.ContractId, "CONTRACT", e.ContractId,
-                "CONTRACT_ACTIVATED", from: "APPROVED", to: "ACTIVE", note: e.Reason,
+                "CONTRACT_ACTIVATED", from: e.Reason == "EXTENSION" ? "EXPIRED" : "APPROVED", to: "ACTIVE", note: e.Reason,
                 payload: new { e.Number, e.CustomerId, e.EffectiveFrom }),
             ContractCancelled e => Record(e, "CONTRACT", e.ContractId, "CONTRACT", e.ContractId,
                 "CONTRACT_CANCELLED", to: "CANCELLED", note: e.Reason, payload: new { e.Number }),

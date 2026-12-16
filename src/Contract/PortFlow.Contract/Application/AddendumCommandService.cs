@@ -7,7 +7,7 @@ using NodaTime;
 using PortFlow.Contract.Api.Events;
 using PortFlow.Contract.Domain;
 using PortFlow.Contract.Infrastructure;
-using PortFlow.Audit;
+using PortFlow.Shared.Audit;
 using PortFlow.Customer.Api;
 using PortFlow.Identity.Api;
 using PortFlow.Shared.Config;
@@ -24,6 +24,7 @@ using ContractEntity = PortFlow.Contract.Domain.Contract;
 
 namespace PortFlow.Contract.Application;
 
+public sealed record AddendumSubmitBlock(string ErrorCode, string Detail);
 public sealed record SubmittedAddendum(Addendum Addendum, WorkflowStartResult Workflow);
 public sealed class AddendumCommandService(ContractDbContext db, ITransactionRunner tx, ContractAccess access, IWorkflowService workflow, DomainEventPublisher events, EventMetadataFactory metadata, IBusinessClock clock, AddendumRules rules, ContractSubmissionPolicy submissions, IAttachmentService attachments, IAuditAppender audit)
 {
@@ -111,10 +112,11 @@ public sealed class AddendumCommandService(ContractDbContext db, ITransactionRun
     }
 
     public Task<Addendum> GetAsync(ICurrentUser actor, Guid id, CancellationToken ct = default) => access.AddendumAsync(actor, id, ct);
-    public async Task<IReadOnlyList<string>> ActionsAsync(Addendum a, ICurrentUser user, CancellationToken ct)
+    public async Task<(IReadOnlyList<string> Actions, AddendumSubmitBlock? SubmitBlock)> ActionsAsync(
+        Addendum a, ICurrentUser user, int attachmentCount, CancellationToken ct)
     {
         var parent = await access.ContractAsync(user, a.ContractId, ct);
-        if (parent.Status == ContractStatus.CANCELLED) return [];
+        if (parent.Status == ContractStatus.CANCELLED) return ([], null);
         var actions = AllowedActions(a, user).ToList();
         if (actions.Contains("SUBMIT"))
         {
@@ -122,11 +124,18 @@ public sealed class AddendumCommandService(ContractDbContext db, ITransactionRun
             {
                 await rules.ValidateAsync(parent, a.Id, a.Changes, a.EffectiveFrom, clock.Today(), true, ct);
                 var config = await submissions.ResolveAsync(Type, ct);
-                ContractSubmissionPolicy.Validate(config, (await attachments.ListAsync(Type, a.Id, ct)).Count, ContractSubmissionPolicy.Fields(a));
+                ContractSubmissionPolicy.Validate(config, attachmentCount, ContractSubmissionPolicy.Fields(a));
             }
-            catch (DomainException ex) when (ex.Code.Code.StartsWith("ADD_", StringComparison.Ordinal) || ex.Code.Code.StartsWith("CTR_", StringComparison.Ordinal)) { actions.Remove("SUBMIT"); }
+            catch (DomainException ex) when (ex.Code.Code.StartsWith("ADD_", StringComparison.Ordinal) ||
+                ex.Code.Code.StartsWith("CTR_", StringComparison.Ordinal) ||
+                ex.Code.Code.StartsWith("PRC_", StringComparison.Ordinal) ||
+                ex.Code.Code == SysErrorCode.SYS_VALIDATION.Code)
+            {
+                actions.Remove("SUBMIT");
+                return (actions, new(ex.Code.Code, ex.Message));
+            }
         }
-        return actions;
+        return (actions, null);
     }
     public static IReadOnlyList<string> AllowedActions(Addendum a, ICurrentUser user)
     {

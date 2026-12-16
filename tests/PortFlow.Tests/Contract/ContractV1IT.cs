@@ -47,6 +47,26 @@ public sealed partial class ContractFlowIT
         Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Accepted);
         Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Conflict);
         Assert.Equal(1, await CountAsync("SELECT count(*) FROM contract.addendum WHERE contract_id=@parent AND status='UNDER_REVIEW'", new { parent }));
+        var draft = responses[0].StatusCode == HttpStatusCode.Conflict ? a : b;
+        var detail = await Expect(await Send(SeedUser.SALES01, HttpMethod.Get, $"/api/v1/addenda/{draft}"), HttpStatusCode.OK);
+        var block = detail.GetProperty("submitBlock");
+        Assert.Equal("ADD_INVALID_STATE", block.GetProperty("errorCode").GetString());
+        Assert.Contains("cùng loại", block.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task AddendumAuditIncludesContractRecordsAndRespectsTheContractScope()
+    {
+        var parent = await Active(await Customer());
+        var id = await Addendum(parent, "PAYMENT_TERMS", Today, new { paymentDays = 45, method = "BANK_TRANSFER" });
+        var timeline = $"/api/v1/audit/timeline?rootType=ADDENDUM&rootId={id}";
+        var visible = await Expect(await Send(SeedUser.SALES01, HttpMethod.Get, timeline), HttpStatusCode.OK);
+        var entry = Assert.Single(visible.GetProperty("items").EnumerateArray(), item => item.GetProperty("action").GetString() == "ADDENDUM_CREATED");
+        var link = $"/api/v1/audit/{entry.GetProperty("id").GetInt64()}";
+        await ExecuteAsync("UPDATE contract.contract SET owner_department_id=@department WHERE id=@parent", new { parent, department = SeedUser.DEPT_KT });
+        await Expect(await Send(SeedUser.SALES01, HttpMethod.Get, timeline), HttpStatusCode.NotFound);
+        await Expect(await Send(SeedUser.SALES01, HttpMethod.Get, link), HttpStatusCode.NotFound);
+        await Expect(await Send(SeedUser.DIRECTOR, HttpMethod.Get, timeline), HttpStatusCode.OK);
     }
     [Fact]
     public async Task SameDayDifferentTypesComposeRegardlessOfApprovalOrderAndTimestampTies()

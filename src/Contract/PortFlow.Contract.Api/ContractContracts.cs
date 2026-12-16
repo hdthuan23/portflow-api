@@ -12,6 +12,10 @@ public sealed record ContractVersionDiffDto(int From, int To, IReadOnlyList<Fiel
 public partial interface IContractQuery
 {
     Task<ContractSummary?> GetSummaryAsync(Guid contractId, CancellationToken ct = default);
+    /// <summary>Verified activation periods clipped to the requested finite window.</summary>
+    Task<IReadOnlyList<DateRange>> GetEffectivePeriodsAsync(Guid contractId, DateRange period, CancellationToken ct = default);
+    Task<Guid?> GetAddendumParentAsync(Guid addendumId, CancellationToken ct = default);
+    Task<Guid?> GetNotificationOwnerAsync(Guid contractId, CancellationToken ct = default);
     Task<bool> IsActiveThroughoutAsync(Guid contractId, DateRange period, CancellationToken ct = default);
     Task<ContractSummary?> GetActiveAtAsync(Guid contractId, LocalDate? date, CancellationToken ct = default);
     Task<ContractTermsDto?> GetTermsAtAsync(Guid contractId, LocalDate? date, CancellationToken ct = default);

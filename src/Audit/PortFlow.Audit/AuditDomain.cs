@@ -1,3 +1,4 @@
+using PortFlow.Shared.Audit;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -11,22 +12,6 @@ using PortFlow.Shared.Security;
 
 namespace PortFlow.Audit;
 
-[AttributeUsage(AttributeTargets.Class)]
-public sealed class AuditedAttribute(string entityType) : Attribute
-{
-    public string EntityType { get; } = entityType;
-}
-
-[AttributeUsage(AttributeTargets.Property)]
-public sealed class AuditIgnoreAttribute : Attribute { }
-
-[AttributeUsage(AttributeTargets.Class)]
-public sealed class AuditRootAttribute(string type, string idProperty) : Attribute
-{
-    public string Type { get; } = type;
-    public string IdProperty { get; } = idProperty;
-}
-public enum AuditKind { BUSINESS, TECHNICAL, SECURITY }
 public sealed class AuditEntry
 {
     public long Id { get; set; } public DateTimeOffset OccurredAt { get; set; } public AuditKind Kind { get; set; }
@@ -36,11 +21,6 @@ public sealed class AuditEntry
     public string? FromStatus { get; set; } public string? ToStatus { get; set; } public string? Note { get; set; }
     public string? CorrelationId { get; set; } public string? Before { get; set; } public string? After { get; set; }
     public string? Payload { get; set; } public string PrevHash { get; set; } = new('0', 64); public string Hash { get; set; } = "";
-}
-public sealed record AuditRecord(AuditKind Kind, Guid? ActorId, string ActorNameSnapshot, string EntityType, Guid EntityId, string RootType, Guid RootId, string Action, string? FromStatus = null, string? ToStatus = null, string? Note = null, string? CorrelationId = null, object? Before = null, object? After = null, object? Payload = null, Guid? OnBehalfOf = null, Guid? SourceEventId = null);
-public interface IAuditAppender
-{
-    Task AppendAsync(AuditRecord record, CancellationToken ct = default);
 }
 public sealed class AuditDbContext(DbContextOptions<AuditDbContext> options) : DbContext(options)
 {

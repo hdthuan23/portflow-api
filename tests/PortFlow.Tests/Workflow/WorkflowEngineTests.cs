@@ -142,9 +142,13 @@ public class WorkflowEngineTests(IntegrationFixture fixture)
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.Equal(1, await CountAsync("""
-            SELECT count(*) FROM shared.event_publication WHERE event_type LIKE '%.ActionDenied,%'
+            SELECT count(DISTINCT serialized_event) FROM shared.event_publication WHERE event_type LIKE '%.ActionDenied,%'
             AND serialized_event LIKE @step
             """, new { step = $"%{step}%" }));
+        Assert.Equal(1, await CountAsync("""
+            SELECT count(*) FROM audit.audit_entry
+            WHERE root_type='WORKFLOW_STEP' AND root_id=@step AND action='ATTEMPT_DENIED'
+            """, new { step }));
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using ContractQuery = PortFlow.Contract.Api.IContractQuery;
 using NodaTime;
 using PortFlow.Pricing.Api;
 using PortFlow.Volume;
@@ -9,15 +10,14 @@ using Microsoft.Extensions.DependencyInjection;
 using PortFlow.Identity.Api;
 using PortFlow.Workflow.Api;
 using PortFlow.ESign.Api;
-using PortFlow.Audit;
+using PortFlow.Shared.Audit;
 using PortFlow.Shared.Security;
 using PortFlow.Shared.Events;
 
 namespace PortFlow.Billing;
 
 public sealed class BillingService(BillingStore store, ITransactionRunner tx,
-    IVolumeQuery volume, IPricingResolver pricing, IPricingSnapshotService snapshots,
-    PortFlow.Pricing.Api.IServiceCatalogQuery catalog, IServiceProvider services,
+    IVolumeQuery volume, ContractQuery contracts, IPricingSnapshotService snapshots, IServiceProvider services,
     IVolumePeriodGuard holds, ICurrentUserProvider users, IAuditAppender audit,
     IDocumentTypeQuery documentTypes, DomainEventPublisher events, EventMetadataFactory metadata)
 {
@@ -140,20 +140,16 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
         if (period.ContractId != sheet.ContractId || period.CustomerId != sheet.CustomerId || period.LockSeq != sheet.VolumeLockSeq ||
             period.PeriodFrom != sheet.PeriodFrom || period.PeriodTo != sheet.PeriodTo)
             throw new DomainException(BillingError.Conflict, "Kỳ sản lượng đã thay đổi từ lúc lập bảng.");
-        var daily = await volume.AggregateDailyAsync(sheet.PeriodId, ct);
-        var required = (await store.ContractServicesAsync(sheet.ContractId, ct))
-            .Where(s => s.Mandatory && (s.ValidFrom is null || s.ValidFrom <= sheet.PeriodTo));
-        if (required.Any(s => lines.All(l => l.ServiceCode != s.Code)))
-            throw new DomainException(BillingError.InvalidInput, "Thiếu dòng dịch vụ bắt buộc.");
-        foreach (var line in lines)
+        var expected = await PrepareAsync(sheet.ContractId, sheet.PeriodId, null, ct);
+        static object Evidence(LineRow l) => new
         {
-            if (line.SegmentFrom < sheet.PeriodFrom || line.SegmentTo > sheet.PeriodTo ||
-                daily.Where(d => d.ServiceCode == line.ServiceCode && d.Date >= line.SegmentFrom && d.Date <= line.SegmentTo)
-                    .Sum(d => d.Quantity) != line.ActualQuantity)
-                throw new DomainException(BillingError.Conflict, "Sản lượng thay đổi, không thể gửi duyệt.");
-        }
-        if (daily.Any(d => lines.Count(l => l.ServiceCode == d.ServiceCode && l.SegmentFrom <= d.Date && l.SegmentTo >= d.Date) != 1))
-            throw new DomainException(BillingError.InvalidInput, "Có sản lượng bị bỏ sót hoặc tính trùng.");
+            l.ServiceCode, l.SegmentFrom, l.SegmentTo, l.ActualQuantity, l.BilledQuantity,
+            l.PriceListId, l.PriceListVersion, l.UnitPriceSnapshot, l.UomSnapshot, l.Mandatory
+        };
+        var actual = lines.OrderBy(l => l.LineNo).Select(Evidence);
+        if (!actual.SequenceEqual(expected.Select(Evidence)))
+            throw new DomainException(BillingError.Conflict,
+                "Hiệu lực hợp đồng, sản lượng hoặc đơn giá đã thay đổi. Hãy tính lại bảng thanh toán.");
     }
     private async Task ValidateCreditAsync(SheetRow sheet, IReadOnlyList<LineRow> lines, CancellationToken ct)
     {
@@ -303,64 +299,58 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
     private async Task<List<LineRow>> PrepareAsync(Guid contractId, Guid periodId, Guid? sheetId, CancellationToken ct)
     {
         var period = await volume.GetLockedPeriodAsync(periodId, ct);
-        var contract = await store.ContractAsync(contractId, ct);
-        if (contract is null || contract.Status != "ACTIVE" || contract.EffectiveFrom > period.PeriodFrom ||
-            contract.EffectiveTo < period.PeriodTo)
-            throw new DomainException(BillingError.ContractInactive);
+        var from = LocalDate.FromDateOnly(period.PeriodFrom);
+        var to = LocalDate.FromDateOnly(period.PeriodTo);
+        var periods = await contracts.GetEffectivePeriodsAsync(contractId, new DateRange(from, to), ct);
+        var contract = await contracts.GetSummaryAsync(contractId, ct);
+        if (contract is null || periods.Count == 0)
+            throw new DomainException(BillingError.ContractInactive, "Kỳ thanh toán không giao với đoạn hiệu lực đã xác minh của hợp đồng.");
         if (period.ContractId != contractId || period.CustomerId != contract.CustomerId)
             throw new DomainException(BillingError.InvalidInput, "Kỳ không thuộc hợp đồng/khách hàng đã chọn.");
-        var daily = await volume.AggregateDailyAsync(periodId, ct);
-        var services = await store.ContractServicesAsync(contractId, ct);
-        var selected = services.Where(s => s.ValidFrom is null || s.ValidFrom <= period.PeriodTo)
-            .Where(s => s.Mandatory || daily.Any(d => d.ServiceCode == s.Code)).ToArray();
-        if (selected.Length == 0 || daily.Any(d => !selected.Any(s => s.Code == d.ServiceCode &&
-            (s.ValidFrom is null || s.ValidFrom <= d.Date))))
+
+        var daily = (await volume.AggregateDailyAsync(periodId, ct)).ToLookup(d => d.ServiceCode);
+        var services = (await contracts.GetServicesAtAsync(contractId, periods[^1].ToInclusive!.Value, ct))
+            .ToDictionary(s => s.ServiceCode, StringComparer.Ordinal);
+        var windows = (from service in services.Values
+                       from active in periods
+                       let start = service.ValidFrom is { } date && date > active.From ? date : active.From
+                       where start <= active.ToInclusive
+                       let end = active.ToInclusive!.Value
+                       where service.Mandatory || daily[service.ServiceCode].Any(d =>
+                           d.Date >= start.ToDateOnly() && d.Date <= end.ToDateOnly())
+                       select new BillingPriceWindow(service.ServiceCode, start, end)).ToArray();
+
+        var windowsByService = windows.ToLookup(w => w.ServiceCode);
+        if (windows.Length == 0 || daily.SelectMany(g => g).Any(d => !windowsByService[d.ServiceCode].Any(w =>
+                d.Date >= w.From.ToDateOnly() && d.Date <= w.To.ToDateOnly())))
             throw new DomainException(BillingError.InvalidInput, "Sản lượng chứa dịch vụ ngoài hiệu lực hợp đồng hoặc không có dịch vụ tính phí.");
+
+        var prices = sheetId is { } documentId
+            ? await snapshots.CaptureAsync(documentId, contractId, windows, from, to, ct)
+            : await snapshots.PreviewAsync(contractId, windows, ct);
         var lines = new List<LineRow>();
-        var captured = sheetId is { } documentId
-            ? await snapshots.CaptureAsync(documentId, contractId, selected.Select(s => s.Code).ToArray(),
-                LocalDate.FromDateOnly(period.PeriodFrom), LocalDate.FromDateOnly(period.PeriodTo), ct)
-            : null;
-        foreach (var service in selected.OrderBy(s => s.Code, StringComparer.Ordinal))
+        foreach (var snapshot in prices.OrderBy(p => p.Price.ServiceCode, StringComparer.Ordinal).ThenBy(p => p.Price.From))
         {
-            var start = service.ValidFrom is { } validFrom && validFrom > period.PeriodFrom ? validFrom : period.PeriodFrom;
-            var from = LocalDate.FromDateOnly(start);
-            var to = LocalDate.FromDateOnly(period.PeriodTo);
-            IReadOnlyList<BillablePriceSnapshot> prices;
-            if (captured is not null)
+            var price = snapshot.Price;
+            var service = services[price.ServiceCode];
+            var segmentFrom = price.From.ToDateOnly();
+            var segmentTo = price.To.ToDateOnly();
+            if (price.Currency != contract.Currency)
+                throw new DomainException(BillingError.PriceMissing, "Tiền tệ bảng giá không khớp hợp đồng.");
+            var records = daily[price.ServiceCode].Where(d => d.Date >= segmentFrom && d.Date <= segmentTo).ToArray();
+            if (records.Any(d => d.Uom != price.Uom))
+                throw new DomainException(BillingError.InvalidInput, "Đơn vị sản lượng không khớp bảng giá.");
+            var actual = records.Sum(d => d.Quantity);
+            var billed = Math.Max(actual, price.MinQty);
+            var (auto, amount, tax) = BillingMath.Calculate(billed, price.UnitPrice, 0, snapshot.TaxRate);
+            lines.Add(new LineRow
             {
-                prices = captured.Where(p => p.Price.ServiceCode == service.Code && p.Price.To >= from).ToArray();
-            }
-            else
-            {
-                var resolution = await pricing.ResolveAsync(contractId, [service.Code], from, to, ct);
-                if (resolution.Gaps.Count > 0) throw new DomainException(BillingError.PriceMissing, $"Thiếu giá cho {service.Code} trong kỳ.");
-                var item = await catalog.ByCodeAsync(service.Code, ct)
-                    ?? throw new DomainException(BillingError.InvalidInput);
-                prices = resolution.Segments.Select(p => new BillablePriceSnapshot(p, item.Name, item.DefaultTaxRate)).ToArray();
-            }
-            foreach (var snapshot in prices.OrderBy(p => p.Price.From))
-            {
-                var price = snapshot.Price;
-                var segmentFrom = price.From < from ? start : price.From.ToDateOnly();
-                var segmentTo = price.To.ToDateOnly();
-                if (price.Currency != contract.Currency)
-                    throw new DomainException(BillingError.PriceMissing, "Tiền tệ bảng giá không khớp hợp đồng.");
-                var records = daily.Where(d => d.ServiceCode == service.Code && d.Date >= segmentFrom && d.Date <= segmentTo).ToArray();
-                if (records.Any(d => d.Uom != price.Uom))
-                    throw new DomainException(BillingError.InvalidInput, "Đơn vị sản lượng không khớp bảng giá.");
-                var actual = records.Sum(d => d.Quantity);
-                var billed = Math.Max(actual, price.MinQty);
-                var (auto, amount, tax) = BillingMath.Calculate(billed, price.UnitPrice, 0, snapshot.TaxRate);
-                lines.Add(new LineRow
-                {
-                    Id = UuidV7.Next(), SheetId = sheetId ?? Guid.Empty, LineNo = lines.Count + 1,
-                    ServiceCode = service.Code, ServiceNameSnapshot = snapshot.ServiceName, UomSnapshot = price.Uom,
-                    SegmentFrom = segmentFrom, SegmentTo = segmentTo, ActualQuantity = actual, BilledQuantity = billed,
-                    UnitPriceSnapshot = price.UnitPrice, PriceListId = price.PriceListId, PriceListVersion = price.PriceListVersion,
-                    AutoAmount = auto, Amount = amount, TaxRateSnapshot = snapshot.TaxRate, TaxAmount = tax, Mandatory = service.Mandatory
-                });
-            }
+                Id = UuidV7.Next(), SheetId = sheetId ?? Guid.Empty, LineNo = lines.Count + 1,
+                ServiceCode = service.ServiceCode, ServiceNameSnapshot = snapshot.ServiceName, UomSnapshot = price.Uom,
+                SegmentFrom = segmentFrom, SegmentTo = segmentTo, ActualQuantity = actual, BilledQuantity = billed,
+                UnitPriceSnapshot = price.UnitPrice, PriceListId = price.PriceListId, PriceListVersion = price.PriceListVersion,
+                AutoAmount = auto, Amount = amount, TaxRateSnapshot = snapshot.TaxRate, TaxAmount = tax, Mandatory = service.Mandatory
+            });
         }
         if (lines.Count == 0) throw new DomainException(BillingError.PriceMissing);
         return lines;

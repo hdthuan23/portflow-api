@@ -1,3 +1,4 @@
+using PortFlow.Shared.Audit;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
@@ -22,6 +23,7 @@ public sealed class ContractModuleIntegrationTests
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "test" });
         builder.AddPortFlowShared();
+        builder.Services.AddSingleton(Substitute.For<IAuditAppender>());
         // Match the legacy Host call before AddPortFlowContract: it must not register a second IContractQuery.
         builder.Services.AddContractCustomerQueries();
         builder.AddPortFlowContract();

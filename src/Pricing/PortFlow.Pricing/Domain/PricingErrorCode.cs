@@ -33,6 +33,9 @@ public sealed record PricingErrorCode(string Code, HttpStatusCode Status, string
     public static readonly PricingErrorCode NoPrice =
         new("PRC_NO_PRICE", HttpStatusCode.UnprocessableEntity, "Thiếu đơn giá trong kỳ thanh toán.");
 
+    public static readonly PricingErrorCode AddendumNotReady =
+        new("PRC_ADDENDUM_NOT_READY", HttpStatusCode.Conflict, "Phụ lục đổi giá chưa sẵn sàng để tính tiền.");
+
     public static readonly PricingErrorCode UsageConflict =
         new("PRC_USAGE_CONFLICT", HttpStatusCode.Conflict, "Mã chứng từ thanh toán đã được ghi nhận với kỳ hoặc dịch vụ khác.");
 

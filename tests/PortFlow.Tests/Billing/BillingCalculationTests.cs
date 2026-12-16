@@ -99,12 +99,16 @@ public sealed class BillingInputIntegrationTests(BillingIntegrationFixture fixtu
         var contract = Guid.NewGuid();
         await ExecuteAsync("""
             INSERT INTO contract.contract(id,number,customer_id,title,effective_from,effective_to,value,currency,
-                payment_days,payment_method,status,requires_esign,signing_state,owner_department_id,created_by,updated_by)
+                payment_days,payment_method,status,requires_esign,signing_state,owner_department_id,created_by,updated_by,
+                approved_at,activated_at)
             SELECT @id, @number, customer_id,title,effective_from,effective_to,value,currency,
-                payment_days,payment_method,status,requires_esign,signing_state,owner_department_id,created_by,updated_by
+                payment_days,payment_method,status,requires_esign,signing_state,owner_department_id,created_by,updated_by,
+                approved_at,activated_at
             FROM contract.contract WHERE number='HD-DEMO-F07-2026';
-            INSERT INTO contract.contract_terms(id,contract_id,valid_from,effective_to,payment_days,payment_method)
-            VALUES(gen_random_uuid(),@id,'2026-01-01','2026-12-31',30,'BANK_TRANSFER');
+            INSERT INTO contract.contract_terms(id,contract_id,valid_from,effective_to,payment_days,payment_method,apply_sequence)
+            VALUES(gen_random_uuid(),@id,'2026-01-01','2026-12-31',30,'BANK_TRANSFER',0);
+            INSERT INTO contract.contract_active_period(id,contract_id,valid_from,valid_to,reason,recorded_at)
+            SELECT gen_random_uuid(),id,effective_from,effective_to,'ACTIVATION',activated_at FROM contract.contract WHERE id=@id;
             INSERT INTO contract.contract_service(id,contract_id,service_code,mandatory,valid_from)
             VALUES(gen_random_uuid(),@id,'CONT20_HANDLING',true,'2026-01-01');
             """, new { id = contract, number = "BILLING-IT-" + contract.ToString("N") });
@@ -197,6 +201,63 @@ public sealed class BillingInputIntegrationTests(BillingIntegrationFixture fixtu
     }
 
     [Fact]
+    public async Task HistoricalBillingSkipsTheGapBetweenVerifiedActivePeriods()
+    {
+        var (contract, period) = await Input(locked: false, zero: true);
+        await ExecuteAsync("""
+            UPDATE contract.contract_active_period SET valid_to='2026-03-10' WHERE contract_id=@contract;
+            INSERT INTO contract.contract_active_period(id,contract_id,valid_from,valid_to,reason,recorded_at)
+            VALUES(gen_random_uuid(),@contract,'2026-03-20','2026-12-31','EXTENSION',now());
+            UPDATE contract.contract SET status='EXPIRED' WHERE id=@contract;
+            """, new { contract });
+        var recordsUrl = $"/api/v1/volume-periods/{period}/records:batch";
+        await Post(SeedUser.OPS01, recordsUrl, new[]
+        {
+            new { serviceCode = "CONT20_HANDLING", occurredOn = "2026-03-15", quantity = 2, uom = "CONT20", status = "PENDING_RECONCILE" }
+        }, HttpStatusCode.UnprocessableEntity);
+        await Post(SeedUser.OPS01, recordsUrl, new[]
+        {
+            new { serviceCode = "CONT20_HANDLING", occurredOn = "2026-03-05", quantity = 2, uom = "CONT20", status = "PENDING_RECONCILE" },
+            new { serviceCode = "CONT20_HANDLING", occurredOn = "2026-03-20", quantity = 3, uom = "CONT20", status = "PENDING_RECONCILE" }
+        });
+        await Post(SeedUser.OPS01, $"/api/v1/volume-periods/{period}/records:confirm", new { all = true });
+        await Post(SeedUser.OPSLEAD, $"/api/v1/volume-periods/{period}/lock", new { });
+
+        var options = await Options(contract, period);
+        Assert.Contains(options.GetProperty("contracts").EnumerateArray(), c => c.GetProperty("id").GetGuid() == contract);
+        Assert.Contains(options.GetProperty("periods").EnumerateArray(), p => p.GetProperty("id").GetGuid() == period);
+        var created = await Post(SeedUser.ACC01, "/api/v1/payment-sheets", Request(contract, period, options), HttpStatusCode.Created);
+        var lines = created.GetProperty("lines").EnumerateArray().ToArray();
+        Assert.Equal(2, lines.Length);
+        Assert.Equal("2026-03-10", lines[0].GetProperty("segmentTo").GetString());
+        Assert.Equal("2026-03-20", lines[1].GetProperty("segmentFrom").GetString());
+    }
+
+    [Fact]
+    public async Task PriceAddendumWithoutPricingEvidenceBlocksPreviewAndSubmit()
+    {
+        var (contract, period) = await Input();
+        var created = await Post(SeedUser.ACC01, "/api/v1/payment-sheets", Request(contract, period, await Options(contract, period)), HttpStatusCode.Created);
+        var id = created.GetProperty("sheet").GetProperty("id").GetGuid();
+        await Action(id, "reconcile");
+        await ExecuteAsync("""
+            INSERT INTO contract.addendum(id,contract_id,number,seq,type,effective_from,changes,status,applied_at,created_by,updated_by)
+            VALUES(gen_random_uuid(),@contract,@number,1,'PRICE_CHANGE','2026-03-16',
+                '{"type":"PRICE_CHANGE","lines":[{"serviceCode":"CONT20_HANDLING","newUnitPrice":700000,"currency":"VND"}]}',
+                'APPLIED',now(),@actor,@actor);
+            """, new { contract, number = $"PRICE-READINESS-{contract}", actor = SeedUser.SALES01.Id });
+
+        using var client = ClientAs(SeedUser.ACC01);
+        using var preview = await client.GetAsync($"/api/v1/payment-sheets/create-options?contractId={contract}&periodId={period}");
+        Assert.Equal(HttpStatusCode.Conflict, preview.StatusCode);
+        Assert.Contains("PRC_ADDENDUM_NOT_READY", await preview.Content.ReadAsStringAsync());
+        var version = await ScalarAsync<long>("SELECT version FROM billing.payment_sheet WHERE id=@id", new { id });
+        var submit = await Post(SeedUser.ACC01, $"/api/v1/payment-sheets/{id}/submit", new { expectedVersion = version }, HttpStatusCode.Conflict);
+        Assert.Contains("PRC_ADDENDUM_NOT_READY", submit.GetRawText());
+        Assert.Equal(0, await CountAsync("SELECT count(*) FROM workflow.workflow_instance WHERE document_id=@id", new { id }));
+    }
+
+    [Fact]
     public async Task RejectsForgedQuantityStaleLockAndWrongPermissionWithoutPartialWrites()
     {
         var (contract, period) = await Input();
@@ -222,7 +283,7 @@ public sealed class BillingInputIntegrationTests(BillingIntegrationFixture fixtu
     }
 
     [Theory]
-    [InlineData("inactive")]
+    [InlineData("no-activation")]
     [InlineData("currency")]
     [InlineData("uom")]
     [InlineData("missing-price")]
@@ -233,8 +294,11 @@ public sealed class BillingInputIntegrationTests(BillingIntegrationFixture fixtu
         var body = Request(contract, period, options);
         switch (scenario)
         {
-            case "inactive":
-                await ExecuteAsync("UPDATE contract.contract SET status='EXPIRED' WHERE id=@contract", new { contract });
+            case "no-activation":
+                await ExecuteAsync("""
+                    UPDATE contract.contract SET status='APPROVED',activated_at=NULL WHERE id=@contract;
+                    DELETE FROM contract.contract_active_period WHERE contract_id=@contract
+                    """, new { contract });
                 break;
             case "currency":
                 await ExecuteAsync("UPDATE contract.contract SET currency='USD' WHERE id=@contract", new { contract });

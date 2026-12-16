@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using PortFlow.Contract.Api.Events;
 using PortFlow.Contract.Domain;
 using PortFlow.Contract.Infrastructure;
-using PortFlow.Audit;
+using PortFlow.Shared.Audit;
 using PortFlow.Identity.Api;
 using PortFlow.Shared.Attachment;
 using PortFlow.Shared.Config;
@@ -113,9 +113,18 @@ public sealed class ContractCommandService(ContractDbContext db, ITransactionRun
         var now = clock.Now();
         c.Cancel(reason, actor.Id, now);
         await timeline.CloseAsync(c, t);
-        foreach (var a in locked.Where(a => a.Status != AddendumStatus.APPLIED && a.Status != AddendumStatus.REJECTED && a.Status != AddendumStatus.CANCELLED))
+        var childCancellations = locked
+            .Where(a => a.Status is not (AddendumStatus.APPLIED or AddendumStatus.REJECTED or AddendumStatus.CANCELLED))
+            .Select(a => (Addendum: a, Before: a.Status.ToString())).ToArray();
+        foreach (var (a, _) in childCancellations)
             a.Cancel($"Contract {c.Number} cancelled", actor.Id, now);
         await db.SaveChangesAsync(t);
+        foreach (var (a, before) in childCancellations)
+        {
+            await audit.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "ADDENDUM", a.Id,
+                "CONTRACT", c.Id, "ADDENDUM_CANCELLED", FromStatus: before, ToStatus: a.Status.ToString(),
+                Note: a.CancelReason, Payload: new { a.Number, a.Type }), t);
+        }
         await events.PublishAsync(new ContractCancelled(metadata.Create(actor), id, c.Number, c.CancelReason!, actor.Id), t);
         return c;
     }, ct);

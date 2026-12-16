@@ -1,3 +1,4 @@
+using PortFlow.Shared.Audit;
 using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
@@ -61,6 +62,7 @@ public sealed class ContractSigningBridgeIT : IAsyncLifetime
             ["Portflow:Storage:SecretKey"] = "portflow-secret"
         });
         b.AddPortFlowShared();
+        b.Services.AddSingleton(Substitute.For<IAuditAppender>());
         b.AddPortFlowESign();
         PortFlow.Contract.ContractModule.AddPortFlowContract(b);
         b.Services.AddSingleton<IBusinessClock>(clock);

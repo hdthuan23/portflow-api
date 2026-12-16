@@ -2,6 +2,7 @@ using System.Text.Json;
 
 using NodaTime;
 
+using PortFlow.Contract.Api;
 using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Domain;
 using PortFlow.Pricing.Infrastructure;
@@ -19,10 +20,10 @@ public sealed class PricingSnapshotService(
     IPricingResolver resolver,
     CatalogService catalog,
     PricingStore db,
+    IContractQuery contracts,
+    IPriceAddendumQuery addenda,
     ITransactionRunner tx) : IPricingSnapshotService
 {
-    private sealed record ContractHeaderInfo(Guid Id, Guid CustomerId, string Status);
-
     private sealed record PriceListWindow(Guid Id, LocalDate ValidFrom, LocalDate? ValidTo);
 
     private sealed record UsageRow(
@@ -32,35 +33,62 @@ public sealed class PricingSnapshotService(
         string[] RequestedServices);
 
     public async Task<IReadOnlyList<BillablePriceSnapshot>> CaptureAsync(
-        Guid billingDocumentId,
-        Guid contractId,
-        IReadOnlyList<string> serviceCodes,
-        LocalDate from,
-        LocalDate to,
-        CancellationToken ct = default)
+        Guid billingDocumentId, Guid contractId, IReadOnlyList<string> serviceCodes,
+        LocalDate from, LocalDate to, CancellationToken ct = default)
     {
         tx.RequireTransaction();
-
-        var requested = serviceCodes
-            .Where(c => !string.IsNullOrWhiteSpace(c))
-            .Select(c => c.Trim())
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
-
+        var requested = serviceCodes.Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim())
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var existing = await LoadExistingUsageAsync(billingDocumentId, contractId, requested, from, to, ct);
-        if (existing is not null)
-            return existing;
+        if (existing is not null) return existing;
 
-        var contract = await LoadContractAsync(contractId, ct);
-        if (contract is null || contract.Status != "ACTIVE")
-            throw new DomainException(PricingErrorCode.ScopeTargetInvalid, "Chỉ được lập bảng thanh toán cho hợp đồng đang hiệu lực (ACTIVE).");
+        var periods = await contracts.GetEffectivePeriodsAsync(contractId, new(from, to), ct);
+        var services = await contracts.GetServicesAtAsync(contractId, to, ct);
+        if (requested.Except(services.Select(s => s.ServiceCode)).Any())
+            throw new DomainException(PricingErrorCode.ScopeTargetInvalid, "Dịch vụ không thuộc hợp đồng trong kỳ.");
 
-        var requestedCodes = requested.Length == 0
-            ? (await LoadContractServicesAtAsync(contractId, to, ct)).ToArray()
-            : requested;
+        var windows = (from service in services
+                       where requested.Length == 0 || requested.Contains(service.ServiceCode, StringComparer.Ordinal)
+                       from period in periods
+                       let start = service.ValidFrom is { } validFrom && validFrom > period.From ? validFrom : period.From
+                       where start <= period.ToInclusive
+                       select new BillingPriceWindow(service.ServiceCode, start, period.ToInclusive!.Value)).ToArray();
+        return await CaptureWindowsAsync(billingDocumentId, contractId, windows, requested, from, to, ct);
+    }
 
-        var serviceMap = await catalog.ByCodesAsync(requestedCodes, ct);
+    public async Task<IReadOnlyList<BillablePriceSnapshot>> PreviewAsync(
+        Guid contractId, IReadOnlyList<BillingPriceWindow> windows, CancellationToken ct = default)
+    {
+        ValidateWindows(windows);
+        await EnsureAddendaReadyAsync(contractId, windows.Max(w => w.To), ct);
+        return await DescribeAsync(await ResolveWindowsAsync(contractId, windows, ct), ct);
+    }
+
+    public Task<IReadOnlyList<BillablePriceSnapshot>> CaptureAsync(
+        Guid billingDocumentId, Guid contractId, IReadOnlyList<BillingPriceWindow> windows,
+        LocalDate from, LocalDate to, CancellationToken ct = default) =>
+        CaptureWindowsAsync(billingDocumentId, contractId, windows, ServiceCodes(windows), from, to, ct);
+
+    private static string[] ServiceCodes(IReadOnlyList<BillingPriceWindow> windows) =>
+        windows.Select(w => w.ServiceCode).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+
+    private async Task<IReadOnlyList<BillablePriceSnapshot>> CaptureWindowsAsync(
+        Guid billingDocumentId, Guid contractId, IReadOnlyList<BillingPriceWindow> windows,
+        string[] requested, LocalDate from, LocalDate to, CancellationToken ct)
+    {
+        tx.RequireTransaction();
+        ValidateWindows(windows);
+        if (windows.Any(w => w.From < from || w.To > to))
+            throw new DomainException(PricingErrorCode.InvalidRange);
+
+        var periods = await contracts.GetEffectivePeriodsAsync(contractId, new(from, to), ct);
+        var contract = await contracts.GetSummaryAsync(contractId, ct);
+        if (contract is null || windows.Any(w => !periods.Any(p => p.Contains(w.From) && p.Contains(w.To))))
+            throw new DomainException(PricingErrorCode.ScopeTargetInvalid, "Khoảng tính tiền nằm ngoài hiệu lực thực tế của hợp đồng.");
+
+        var resolvedCodes = ServiceCodes(windows);
+        await EnsureAddendaReadyAsync(contractId, windows.Max(w => w.To), ct);
+        var serviceMap = await catalog.ByCodesAsync(resolvedCodes, ct);
         var groups = (await catalog.GroupsAsync(ct)).ToDictionary(g => g.Code);
 
         var chains = new List<(string Scope, Guid? ScopeId, string ServiceType)>
@@ -79,24 +107,21 @@ public sealed class PricingSnapshotService(
         foreach (var chain in chains.OrderBy(c => $"{c.Scope}:{c.ScopeId}:{c.ServiceType}", StringComparer.Ordinal))
             await db.LockChainAsync(chain.Scope, chain.ScopeId, chain.ServiceType, ct);
 
-        existing = await LoadExistingUsageAsync(billingDocumentId, contractId, requested, from, to, ct);
+        var existing = await LoadExistingUsageAsync(billingDocumentId, contractId, requested, from, to, ct);
         if (existing is not null)
-            return existing;
-
-        var resolution = await resolver.ResolveAsync(contractId, requestedCodes, from, to, ct);
-        if (resolution.Gaps.Count > 0)
         {
-            throw new DomainException(
-                PricingErrorCode.NoPrice,
-                "Không thể chụp đơn giá khi còn khoảng thiếu giá trong kỳ thanh toán.",
-                new Dictionary<string, object?> { ["gaps"] = resolution.Gaps });
+            if (!CoversSameWindows(existing, windows))
+                throw new DomainException(PricingErrorCode.UsageConflict, "Khoảng hiệu lực đã thay đổi. Hãy tính lại bảng thanh toán.");
+            return existing;
         }
 
-        var priceListIds = resolution.Segments.Select(s => s.PriceListId).Distinct().Order().ToArray();
+        var segments = await ResolveWindowsAsync(contractId, windows, ct);
+        var groupsByPriceList = segments.GroupBy(s => s.PriceListId).OrderBy(g => g.Key).ToArray();
+        var priceListIds = groupsByPriceList.Select(g => g.Key).ToArray();
         await db.LockRowsAsync(priceListIds, ct);
 
         // Revalidate each source price list after acquiring row locks so no concurrent supersede invalidated our segments.
-        foreach (var group in resolution.Segments.GroupBy(s => s.PriceListId))
+        foreach (var group in groupsByPriceList)
         {
             var source = await db.QuerySingleOrDefaultAsync<PriceListWindow>(
                 "SELECT id, valid_from AS ValidFrom, valid_to AS ValidTo FROM pricing.price_list WHERE id = @id",
@@ -107,18 +132,10 @@ public sealed class PricingSnapshotService(
                 throw new OptimisticLockingFailureException(typeof(PricingSnapshotService), group.Key);
         }
 
-        var resolvedServiceCodes = resolution.Segments.Select(s => s.ServiceCode).Distinct().ToArray();
-        await catalog.MarkReferencedAsync(resolvedServiceCodes, "BILLING", billingDocumentId, ct);
-
-        var services = await catalog.ByCodesAsync(resolvedServiceCodes, ct);
-        await resolver.MarkUsedAsync(priceListIds, to, ct);
-
-        var captured = resolution.Segments
-            .Select(seg => new BillablePriceSnapshot(
-                seg,
-                services[seg.ServiceCode].Name,
-                services[seg.ServiceCode].DefaultTaxRate))
-            .ToList();
+        await catalog.MarkReferencedAsync(resolvedCodes, "BILLING", billingDocumentId, ct);
+        foreach (var group in groupsByPriceList)
+            await resolver.MarkUsedAsync(group.Key, group.Max(s => s.To), ct);
+        var captured = await DescribeAsync(segments, ct);
 
         await db.ExecuteAsync(@"
             INSERT INTO pricing.price_usage(id, contract_id, customer_id, valid_from, valid_to, requested_services)
@@ -175,19 +192,80 @@ public sealed class PricingSnapshotService(
         return JsonSerializer.Deserialize<List<BillablePriceSnapshot>>(json, JsonConfig.Options)!;
     }
 
-    private Task<ContractHeaderInfo?> LoadContractAsync(Guid contractId, CancellationToken ct) =>
-        db.QuerySingleOrDefaultAsync<ContractHeaderInfo>(
-            "SELECT id, customer_id AS CustomerId, status FROM contract.contract WHERE id = @contractId",
-            new { contractId },
-            ct);
+    private async Task EnsureAddendaReadyAsync(Guid contractId, LocalDate through, CancellationToken ct)
+    {
+        var relevant = (await addenda.ForContractAsync(contractId, ct))
+            .Where(a => a.EffectiveFrom <= through && a.Status is "APPROVED" or "APPLIED").ToArray();
+        if (relevant.Length == 0) return;
 
-    private Task<List<string>> LoadContractServicesAtAsync(Guid contractId, LocalDate atDate, CancellationToken ct) =>
-        db.QueryAsync<string>(@"
-            SELECT service_code
-            FROM contract.contract_service
-            WHERE contract_id = @contractId
-              AND (valid_from IS NULL OR valid_from <= @atDate)
-            ORDER BY service_code",
-            new { contractId, atDate },
-            ct);
+        var ids = relevant.Select(a => a.Id).ToArray();
+        var ready = (await db.QueryAsync<Guid>(
+            "SELECT addendum_id FROM pricing.addendum_application WHERE addendum_id = ANY(@ids) AND status = 'APPLIED'",
+            new { ids }, ct)).ToHashSet();
+        var pending = relevant.Where(a => a.Status != "APPLIED" || !ready.Contains(a.Id)).ToArray();
+        if (pending.Length > 0)
+            throw new DomainException(PricingErrorCode.AddendumNotReady,
+                $"Chưa đồng bộ giá từ phụ lục {string.Join(", ", pending.Select(a => a.Number))}.",
+                new Dictionary<string, object?> { ["addendumIds"] = pending.Select(a => a.Id).ToArray() });
+    }
+
+    private static void ValidateWindows(IReadOnlyList<BillingPriceWindow> windows)
+    {
+        if (windows.Count == 0 || windows.Any(w => string.IsNullOrWhiteSpace(w.ServiceCode) || w.From > w.To))
+            throw new DomainException(PricingErrorCode.InvalidRange);
+        foreach (var service in windows.GroupBy(w => w.ServiceCode))
+        {
+            LocalDate? previousEnd = null;
+            foreach (var window in service.OrderBy(w => w.From))
+            {
+                if (window.From <= previousEnd) throw new DomainException(PricingErrorCode.InvalidRange);
+                previousEnd = window.To;
+            }
+        }
+    }
+
+    private async Task<List<PriceSegment>> ResolveWindowsAsync(
+        Guid contractId, IReadOnlyList<BillingPriceWindow> windows, CancellationToken ct)
+    {
+        var segments = new List<PriceSegment>();
+        foreach (var window in windows.GroupBy(w => (w.From, w.To)).OrderBy(g => g.Key.From))
+        {
+            var resolution = await resolver.ResolveAsync(contractId, window.Select(w => w.ServiceCode).ToArray(),
+                window.Key.From, window.Key.To, ct);
+            if (resolution.Gaps.Count > 0)
+                throw new DomainException(PricingErrorCode.NoPrice,
+                    "Thiếu đơn giá cho dịch vụ trong khoảng hợp đồng có hiệu lực.",
+                    new Dictionary<string, object?> { ["gaps"] = resolution.Gaps });
+            segments.AddRange(resolution.Segments);
+        }
+        return segments;
+    }
+
+    private async Task<IReadOnlyList<BillablePriceSnapshot>> DescribeAsync(
+        IReadOnlyList<PriceSegment> segments, CancellationToken ct)
+    {
+        var services = await catalog.ByCodesAsync(segments.Select(s => s.ServiceCode).Distinct().ToArray(), ct);
+        return segments.Select(s => new BillablePriceSnapshot(s, services[s.ServiceCode].Name,
+            services[s.ServiceCode].DefaultTaxRate)).ToArray();
+    }
+
+    private static bool CoversSameWindows(IReadOnlyList<BillablePriceSnapshot> existing, IReadOnlyList<BillingPriceWindow> windows)
+    {
+        var segments = existing.Select(x => x.Price).ToArray();
+        if (segments.Any(s => !windows.Any(w => s.ServiceCode == w.ServiceCode && s.From >= w.From && s.To <= w.To)))
+            return false;
+        foreach (var w in windows)
+        {
+            var from = w.From;
+            var matches = segments.Where(s => s.ServiceCode == w.ServiceCode && s.From >= w.From && s.To <= w.To)
+                .OrderBy(s => s.From).ToArray();
+            foreach (var segment in matches)
+            {
+                if (segment.From != from) return false;
+                from = segment.To.PlusDays(1);
+            }
+            if (from != w.To.PlusDays(1)) return false;
+        }
+        return true;
+    }
 }

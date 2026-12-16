@@ -137,12 +137,21 @@ public interface IPriceListLifecycleApi
 
 public sealed record BillablePriceSnapshot(PriceSegment Price, string ServiceName, decimal TaxRate);
 
+public sealed record BillingPriceWindow(string ServiceCode, LocalDate From, LocalDate To);
+
 /// <summary>
 /// Atomic billing snapshot port: resolves prices, locks source price lists in UUID order,
 /// marks <c>usedInBilling</c> and <c>billedThrough</c>, and records immutable usage evidence in the caller's transaction.
 /// </summary>
 public interface IPricingSnapshotService
 {
+    Task<IReadOnlyList<BillablePriceSnapshot>> PreviewAsync(
+        Guid contractId, IReadOnlyList<BillingPriceWindow> windows, CancellationToken ct = default);
+
+    Task<IReadOnlyList<BillablePriceSnapshot>> CaptureAsync(
+        Guid billingDocumentId, Guid contractId, IReadOnlyList<BillingPriceWindow> windows,
+        LocalDate from, LocalDate to, CancellationToken ct = default);
+
     Task<IReadOnlyList<BillablePriceSnapshot>> CaptureAsync(
         Guid billingDocumentId,
         Guid contractId,

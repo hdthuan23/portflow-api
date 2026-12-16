@@ -1,5 +1,5 @@
 using Microsoft.EntityFrameworkCore;
-using PortFlow.Audit;
+using PortFlow.Shared.Audit;
 using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Security;
 
@@ -31,6 +31,7 @@ public sealed class VolumeExtendedService(
     ITransactionRunner tx,
     IServiceCatalogQuery catalog,
     IAuditAppender audit,
+    VolumeContractRecords eligibility,
     ICurrentUserProvider users) : IVolumeQuery
 {
     public async Task<RecordPage> ListRecordsAsync(Guid periodId, RecordListQuery query, CancellationToken ct)
@@ -78,8 +79,7 @@ public sealed class VolumeExtendedService(
             if (!period.CanEdit) throw VolumeErrors.Exception(VolumeErrors.PeriodLocked);
             var record = await db.Records.SingleOrDefaultAsync(x => x.Id == recordId && x.PeriodId == periodId, token)
                 ?? throw VolumeErrors.Exception(VolumeErrors.RecordNotFound);
-            if (request.OccurredOn < period.PeriodFrom || request.OccurredOn > period.PeriodTo)
-                throw VolumeErrors.Exception(VolumeErrors.DateOutOfPeriod);
+            (await eligibility.LoadAsync(period, token)).Require(request.OccurredOn, request.ServiceCode);
             var expectedUom = await catalog.GetUomAsync(request.ServiceCode, token)
                 ?? throw VolumeErrors.Exception(VolumeErrors.UnknownService);
             if (!string.Equals(expectedUom, request.Uom, StringComparison.OrdinalIgnoreCase))

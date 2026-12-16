@@ -5,13 +5,45 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 using PortFlow.Contract.Application;
 using PortFlow.Contract.Infrastructure;
+using PortFlow.ESign.Api;
 using PortFlow.Shared.Domain;
+using PortFlow.Shared.Events;
+using PortFlow.Shared.Persistence;
+using PortFlow.Shared.Security;
 using PortFlow.Shared.Time;
 using PortFlow.Tests.Support.Security;
 namespace PortFlow.Tests.Contract;
 
 public sealed partial class ContractFlowIT
 {
+    [Fact]
+    public async Task ContractSigningOutcomesNotifySubmitterOncePerEvent()
+    {
+        var id = await Create(await Customer());
+        await Submit(id);
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var tx = sp.GetRequiredService<ITransactionRunner>();
+        var publisher = sp.GetRequiredService<DomainEventPublisher>();
+        var metadata = sp.GetRequiredService<EventMetadataFactory>();
+        var failed = new SigningFailed(metadata.Create(SystemUser.Instance), Guid.NewGuid(), "CONTRACT", id, "Demo failure");
+        var signed = new SigningCompleted(metadata.Create(SystemUser.Instance), Guid.NewGuid(), "CONTRACT", id, Guid.NewGuid(), new string('a', 64));
+        await tx.ExecuteAsync(async ct =>
+        {
+            await publisher.PublishAsync(failed, ct);
+            await publisher.PublishAsync(failed, ct);
+            await publisher.PublishAsync(signed, ct);
+        });
+
+        Task<long> Count() => CountAsync("""
+            SELECT count(*) FROM notification.notification
+            WHERE recipient_user_id=@recipient AND link=@link AND source_event_id IN (@failed,@signed)
+            """, new { recipient = SeedUser.SALES01.Id, link = $"/contracts/{id:D}", failed = failed.Metadata.EventId, signed = signed.Metadata.EventId });
+        for (var attempt = 0; attempt < 100 && await Count() != 2; attempt++)
+            await Task.Delay(100);
+        Assert.Equal(2, await Count());
+    }
+
     private sealed class SigningSessions : IContractSigningSessions
     {
         internal SigningEvidence? Current { get; set; }

@@ -1,7 +1,10 @@
+using PortFlow.Shared.Audit;
 using System.Text;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using PortFlow.Identity.Api;
+using PortFlow.Contract.Api;
 using PortFlow.Shared.Domain;
 using PortFlow.Shared.Security;
 
@@ -10,7 +13,7 @@ namespace PortFlow.Audit;
 [ApiController, Route("api/v1/audit")]
 public sealed class AuditController(AuditQueryService query) : ControllerBase
 {
-    [HttpGet("timeline"), RequirePermission(Permission.AUDIT_READ)]
+    [HttpGet("timeline"), Authorize]
     public Task<AuditPage> Timeline(string rootType, Guid rootId, string? kinds = null, int page = 1, int size = 200, CancellationToken ct = default) =>
         query.TimelineAsync(rootType, rootId, kinds, page, size, ct);
 
@@ -20,7 +23,7 @@ public sealed class AuditController(AuditQueryService query) : ControllerBase
         CancellationToken ct = default) =>
         query.SearchAsync(new(entityType, entityId, actorId, action, from, to, correlationId, page, size), ct);
 
-    [HttpGet("{id:long}"), RequirePermission(Permission.AUDIT_READ)]
+    [HttpGet("{id:long}"), Authorize]
     public async Task<ActionResult<AuditEntry>> Get(long id, CancellationToken ct) => await query.GetAsync(id, ct) is { } e ? Ok(e) : NotFound();
 
     [HttpPost("verify-chain"), RequirePermission(Permission.SYSTEM_ADMIN)]
@@ -43,10 +46,12 @@ public sealed record AuditSearchQuery(string? EntityType, Guid? EntityId, Guid? 
 public sealed record AuditExportQuery(string? RootType, Guid? RootId, Guid? ActorId, string? Action,
     DateTimeOffset? From, DateTimeOffset? To, string? CorrelationId);
 
-public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender, ICurrentUserProvider users)
+public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender, ICurrentUserProvider users,
+    IScopePermissionEvaluator scopes, IContractQuery contracts)
 {
     public async Task<AuditPage> TimelineAsync(string root, Guid id, string? kinds, int page, int size, CancellationToken ct)
     {
+        await RequireRootAccessAsync(root, id, ct);
         var allowedKinds = string.IsNullOrWhiteSpace(kinds)
             ? Array.Empty<AuditKind>()
             : kinds.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
@@ -55,6 +60,12 @@ public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender
                     : throw AuditErrors.Exception(AuditErrors.InvalidRange, $"Unknown audit kind: {x}"))
                 .Distinct().ToArray();
         var query = db.Entries.AsNoTracking().Where(x => x.RootType == root && x.RootId == id);
+        if (root == "ADDENDUM" && await contracts.GetAddendumParentAsync(id, ct) is { } parent)
+        {
+            query = db.Entries.AsNoTracking().Where(x =>
+                (x.RootType == "ADDENDUM" && x.RootId == id) ||
+                (x.RootType == "CONTRACT" && x.RootId == parent && x.EntityType == "ADDENDUM" && x.EntityId == id));
+        }
         if (allowedKinds.Length > 0) query = query.Where(x => allowedKinds.Contains(x.Kind));
         return await PageAsync(query.OrderByDescending(x => x.Id), page, size, ct);
     }
@@ -67,8 +78,35 @@ public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender
         return await PageAsync(query.OrderByDescending(x => x.Id), filter.Page, filter.Size, ct);
     }
 
-    public Task<AuditEntry?> GetAsync(long id, CancellationToken ct) =>
-        db.Entries.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+    public async Task<AuditEntry?> GetAsync(long id, CancellationToken ct)
+    {
+        RequireAuditRead();
+        var entry = await db.Entries.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (entry is not null)
+            await RequireRootAccessAsync(entry.RootType, entry.RootId, ct);
+        return entry;
+    }
+
+    private ICurrentUser RequireAuditRead()
+    {
+        var user = users.Current();
+        if (!user.Permissions.Contains(Permission.AUDIT_READ) &&
+            !user.Permissions.Contains(Permission.AUDIT_READ_ALL))
+            throw new DomainException(SysErrorCode.SYS_FORBIDDEN);
+        return user;
+    }
+
+    private async Task RequireRootAccessAsync(string root, Guid id, CancellationToken ct)
+    {
+        var user = RequireAuditRead();
+        // ReadAll already authorizes searching the full audit log.
+        if (user.Permissions.Contains(Permission.AUDIT_READ_ALL) || root is not ("CONTRACT" or "ADDENDUM"))
+            return;
+        if (!user.Permissions.Contains(Permission.CONTRACT_READ))
+            throw new DomainException(SysErrorCode.SYS_FORBIDDEN);
+        if (!await scopes.HasPermissionAsync(user, id, root, ct))
+            throw new DomainException(SysErrorCode.SYS_NOT_FOUND);
+    }
 
     public async Task<VerifyResult> VerifyAsync(DateTimeOffset? from, DateTimeOffset? to, CancellationToken ct)
     {
@@ -101,6 +139,8 @@ public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender
         if (filter.RootId is null && (filter.From is null || filter.To is null))
             throw AuditErrors.Exception(AuditErrors.ExportScopeRequired);
         ValidateRange(filter.From, filter.To);
+        if (filter.RootId is { } rootId && filter.RootType is "CONTRACT" or "ADDENDUM")
+            await RequireRootAccessAsync(filter.RootType, rootId, ct);
 
         var actor = users.Current();
         await appender.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "AuditExport", Guid.NewGuid(),
