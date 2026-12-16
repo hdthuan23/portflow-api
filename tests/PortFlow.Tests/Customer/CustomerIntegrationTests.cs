@@ -477,6 +477,45 @@ public sealed class CustomerIntegrationTests(IntegrationFixture fixture) : Custo
         }
     }
 
+    [Fact]
+    public async Task Customer_mutations_append_shared_audit_timeline_entries()
+    {
+        var created = await CreateAsync(Tax());
+        var id = created.GetProperty("id").GetGuid();
+
+        using var update = Json(HttpMethod.Put, $"{Url}/{id}",
+            """{"name":"Updated company","address":"123 Le Loi","representative":{"fullName":"Representative","position":"Director"},"contacts":[{"name":"Contact","email":"contact@example.com","phone":"0903000111","primary":true}]}""");
+        update.Headers.Add("If-Match", "\"0\"");
+        using var updateResp = await ClientAs(SeedUser.SALES01).SendAsync(update);
+        Assert.Equal(HttpStatusCode.OK, updateResp.StatusCode);
+
+        using var suspend = Json(HttpMethod.Post, $"{Url}/{id}/suspend", """{"reason":"Tạm ngưng kiểm tra công nợ quá hạn"}""", Guid.NewGuid().ToString());
+        using var suspendResp = await ClientAs(SeedUser.SALESMGR).SendAsync(suspend);
+        Assert.Equal(HttpStatusCode.OK, suspendResp.StatusCode);
+
+        using var reactivate = Json(HttpMethod.Post, $"{Url}/{id}/reactivate", """{"reason":"Khách hàng đã hoàn tất đối soát công nợ"}""", Guid.NewGuid().ToString());
+        using var reactivateResp = await ClientAs(SeedUser.SALESMGR).SendAsync(reactivate);
+        Assert.Equal(HttpStatusCode.OK, reactivateResp.StatusCode);
+
+        var actions = await ListAsync<string>("""
+            SELECT action FROM audit.audit_entry
+            WHERE root_type = 'CUSTOMER' AND root_id = @id AND kind = 'BUSINESS'
+            ORDER BY id
+            """, new { id });
+        Assert.Equal(["CUSTOMER_CREATED", "CUSTOMER_UPDATED", "CUSTOMER_SUSPENDED", "CUSTOMER_REACTIVATED"], actions);
+
+        using var timelineResp = await ClientAs(SeedUser.SALES01).GetAsync($"/api/v1/audit/timeline?rootType=CUSTOMER&rootId={id}");
+        Assert.Equal(HttpStatusCode.OK, timelineResp.StatusCode);
+        var timeline = await ReadJsonAsync(timelineResp);
+        var timelineActions = timeline.GetProperty("items").EnumerateArray()
+            .Select(item => item.GetProperty("action").GetString())
+            .ToArray();
+        Assert.Contains("CUSTOMER_CREATED", timelineActions);
+        Assert.Contains("CUSTOMER_UPDATED", timelineActions);
+        Assert.Contains("CUSTOMER_SUSPENDED", timelineActions);
+        Assert.Contains("CUSTOMER_REACTIVATED", timelineActions);
+    }
+
     private async Task<JsonElement> CreateAsync(string tax)
     {
         using var response = await ClientAs(SeedUser.SALES01).SendAsync(Json(HttpMethod.Post, Url, Body(tax), Guid.NewGuid().ToString()));

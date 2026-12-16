@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using PortFlow.Contract.Api.Events;
+using PortFlow.Customer.Api.Events;
 using PortFlow.ESign.Api;
 using PortFlow.Pricing.Api;
 using PortFlow.Shared.Persistence;
@@ -29,6 +30,10 @@ public static class AuditModule
 
     private static void RegisterAuditListeners(IServiceCollection services)
     {
+        RegisterInline<CustomerCreated>(services);
+        RegisterInline<CustomerUpdated>(services);
+        RegisterInline<CustomerSuspended>(services);
+        RegisterInline<CustomerReactivated>(services);
         RegisterInline<ContractSubmitted>(services);
         RegisterInline<ContractApproved>(services);
         RegisterInline<ContractActivated>(services);
@@ -54,6 +59,10 @@ public static class AuditModule
         RegisterInline<StepCompleted>(services);
         RegisterInline<WorkflowCancelled>(services);
 
+        services.AddDomainEventListener<CustomerCreated, AuditDomainEventListener<CustomerCreated>>();
+        services.AddDomainEventListener<CustomerUpdated, AuditDomainEventListener<CustomerUpdated>>();
+        services.AddDomainEventListener<CustomerSuspended, AuditDomainEventListener<CustomerSuspended>>();
+        services.AddDomainEventListener<CustomerReactivated, AuditDomainEventListener<CustomerReactivated>>();
         services.AddDomainEventListener<ContractSubmitted, AuditDomainEventListener<ContractSubmitted>>();
         services.AddDomainEventListener<ContractApproved, AuditDomainEventListener<ContractApproved>>();
         services.AddDomainEventListener<ContractActivated, AuditDomainEventListener<ContractActivated>>();

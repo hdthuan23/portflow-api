@@ -47,11 +47,45 @@ internal static class WorkflowNotifications
         }, ct);
     }
 
+    internal static Task CreateOverdueAsync(NotificationStore store, ITransactionRunner tx, IBusinessClock clock,
+        StepOverdue source, DomainEventPublisher publisher, CancellationToken ct)
+    {
+        var ids = source.AssigneeIds.Distinct().ToArray();
+        if (ids.Length == 0 || ids.Contains(Guid.Empty))
+            throw new InvalidOperationException("Workflow overdue event is missing a notification recipient; delivery must be retried after correction.");
+        if (source.Metadata.EventId == Guid.Empty)
+            throw new InvalidOperationException("Workflow overdue notification requires source event identity.");
+
+        var documentLabel = DocumentLabel(source.DocumentType);
+        var title = $"{documentLabel} quá hạn phê duyệt";
+        var body = string.IsNullOrWhiteSpace(source.StepName)
+            ? $"Có {documentLabel.ToLowerInvariant()} đang chờ bạn phê duyệt đã quá hạn SLA."
+            : $"Bước \"{source.StepName}\" của {documentLabel.ToLowerInvariant()} đang chờ bạn phê duyệt đã quá hạn SLA.";
+        var link = !string.IsNullOrWhiteSpace(source.DocumentType) && source.DocumentId is { } docId && docId != Guid.Empty
+            ? $"/review/{Uri.EscapeDataString(source.DocumentType)}/{docId:D}"
+            : null;
+
+        return tx.ExecuteAsync(async token =>
+        {
+            var createdAt = clock.Now();
+            foreach (var recipient in ids)
+            {
+                var notification = NotificationEntity.Create(recipient, source.Metadata, "workflow.StepOverdue", title, body, link, createdAt);
+                if (await store.InsertAsync(notification, token))
+                {
+                    var metadata = source.Metadata with { EventId = UuidV7.Next(), OccurredAt = createdAt, ActorId = Guid.Empty, ActorName = "system" };
+                    await publisher.PublishAsync(new NotificationCreated(metadata, notification.Id, recipient), token);
+                }
+            }
+        }, ct);
+    }
+
     private static string DocumentLabel(string? documentType) => documentType?.Trim().ToUpperInvariant() switch
     {
         "CONTRACT" => "Hợp đồng",
         "ADDENDUM" => "Phụ lục",
         "PRICE_LIST" => "Bảng giá",
+        "PAYMENT_SHEET" => "Bảng thanh toán",
         _ => "Hồ sơ"
     };
 }
@@ -86,4 +120,11 @@ public sealed class RevisionRequestedNotificationHandler(NotificationStore store
     public Task HandleAsync(RevisionRequested e, CancellationToken ct) =>
         WorkflowNotifications.CreateAsync(store, tx, clock, e, new[] { e.SubmitterId }, "workflow.RevisionRequested",
             e.DocumentType, e.DocumentId, publisher, ct);
+}
+
+public sealed class StepOverdueNotificationHandler(NotificationStore store, ITransactionRunner tx, IBusinessClock clock, DomainEventPublisher publisher)
+    : IDomainEventListener<StepOverdue>
+{
+    public Task HandleAsync(StepOverdue e, CancellationToken ct) =>
+        WorkflowNotifications.CreateOverdueAsync(store, tx, clock, e, publisher, ct);
 }

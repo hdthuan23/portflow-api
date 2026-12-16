@@ -22,6 +22,7 @@ public static class NotificationModule
         services.AddScoped<NotificationStore>();
         services.AddControllers().AddApplicationPart(typeof(NotificationModule).Assembly);
         services.AddDomainEventListener<StepAssigned, StepAssignedNotificationHandler>();
+        services.AddDomainEventListener<StepOverdue, StepOverdueNotificationHandler>();
         services.AddDomainEventListener<DocumentApproved, DocumentApprovedNotificationHandler>();
         services.AddDomainEventListener<DocumentRejected, DocumentRejectedNotificationHandler>();
         services.AddDomainEventListener<RevisionRequested, RevisionRequestedNotificationHandler>();

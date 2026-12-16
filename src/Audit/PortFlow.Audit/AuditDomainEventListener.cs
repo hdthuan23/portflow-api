@@ -1,5 +1,6 @@
 using PortFlow.Shared.Audit;
 using PortFlow.Contract.Api.Events;
+using PortFlow.Customer.Api.Events;
 using PortFlow.ESign.Api;
 using PortFlow.Pricing.Api;
 using PortFlow.Shared.Events;
@@ -32,6 +33,17 @@ public sealed class AuditDomainEventListener<TEvent>(IAuditAppender appender) : 
 
         return @event switch
         {
+            CustomerCreated e => Record(e, "CUSTOMER", e.CustomerId, "CUSTOMER", e.CustomerId,
+                "CUSTOMER_CREATED", to: e.Snapshot.Status, after: e.Snapshot, payload: new { e.Code, e.Name }),
+            CustomerUpdated e => Record(e, "CUSTOMER", e.CustomerId, "CUSTOMER", e.CustomerId,
+                "CUSTOMER_UPDATED", from: e.Before.Status, to: e.After.Status, before: e.Before, after: e.After,
+                payload: new { e.ChangedFields }),
+            CustomerSuspended e => Record(e, "CUSTOMER", e.CustomerId, "CUSTOMER", e.CustomerId,
+                "CUSTOMER_SUSPENDED", from: e.Before?.Status ?? "ACTIVE", to: e.After?.Status ?? "SUSPENDED",
+                note: e.Reason, before: e.Before, after: e.After, payload: new { e.Code }),
+            CustomerReactivated e => Record(e, "CUSTOMER", e.CustomerId, "CUSTOMER", e.CustomerId,
+                "CUSTOMER_REACTIVATED", from: e.Before.Status, to: e.After.Status,
+                note: e.Reason, before: e.Before, after: e.After),
             ContractSubmitted e => Record(e, "CONTRACT", e.ContractId, "CONTRACT", e.ContractId,
                 "CONTRACT_SUBMITTED", to: "SUBMITTED", payload: new { e.Number, e.Revision, e.SubmitterId }),
             ContractApproved e => Record(e, "CONTRACT", e.ContractId, "CONTRACT", e.ContractId,
@@ -97,12 +109,12 @@ public sealed class AuditDomainEventListener<TEvent>(IAuditAppender appender) : 
 
         AuditRecord Record(IDomainEvent source, string entityType, Guid entityId, string rootType, Guid rootId,
             string action, string? from = null, string? to = null, string? note = null, Guid? actor = null,
-            Guid? onBehalfOf = null, object? payload = null)
+            Guid? onBehalfOf = null, object? before = null, object? after = null, object? payload = null)
         {
             var effectiveActor = actor is { } explicitActor && explicitActor != Guid.Empty ? explicitActor : actorId;
             var effectiveName = actor is { } && actor == Guid.Empty || effectiveActor is null ? "Hệ thống" : actorName;
             return new(AuditKind.BUSINESS, effectiveActor, effectiveName, entityType, entityId, rootType, rootId,
-                action, from, to, note, source.Metadata.CorrelationId, Payload: payload,
+                action, from, to, note, source.Metadata.CorrelationId, Before: before, After: after, Payload: payload,
                 OnBehalfOf: onBehalfOf, SourceEventId: source.Metadata.EventId);
         }
     }

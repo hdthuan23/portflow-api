@@ -34,7 +34,7 @@ public sealed record StepCompleted(EventMetadata Metadata, Guid InstanceId, stri
 
 [Externalized("portflow.events::workflow.step-overdue")]
 public sealed record StepOverdue(EventMetadata Metadata, Guid InstanceId, Guid StepInstanceId, string StepName,
-    IReadOnlyList<Guid> AssigneeIds, Instant? DueAt) : IDomainEvent;
+    IReadOnlyList<Guid> AssigneeIds, Instant? DueAt, string? DocumentType = null, Guid? DocumentId = null) : IDomainEvent;
 
 [Externalized("portflow.events::workflow.workflow-cancelled")]
 public sealed record WorkflowCancelled(EventMetadata Metadata, Guid InstanceId, string DocumentType, Guid DocumentId,

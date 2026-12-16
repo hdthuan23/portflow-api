@@ -333,9 +333,13 @@ public class WorkflowEngineTests(IntegrationFixture fixture)
         await WithServiceAsync<SlaService, int>(sla => sla.NotifyOverdueAsync(500));
 
         Assert.Equal(1, await CountAsync("""
-            SELECT count(*) FROM shared.event_publication WHERE event_type LIKE '%.StepOverdue,%'
+            SELECT count(DISTINCT serialized_event) FROM shared.event_publication WHERE event_type LIKE '%.StepOverdue,%'
             AND serialized_event LIKE @step
             """, new { step = $"%{step}%" }));
+        await Eventually.UntilAsync(async () => await CountAsync("""
+            SELECT count(*) FROM notification.notification
+            WHERE type = 'workflow.StepOverdue' AND recipient_user_id = @assignee
+            """, new { assignee = SeedUser.SALESMGR.Id }) >= 1, TimeSpan.FromSeconds(15));
     }
 
     [Fact]

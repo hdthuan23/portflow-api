@@ -170,4 +170,37 @@ public sealed class WorkflowNotificationIT(IntegrationFixture fixture) : Integra
         await Assert.ThrowsAsync<InvalidOperationException>(() => scope.ServiceProvider.GetRequiredService<DocumentApprovedNotificationHandler>().HandleAsync(
             new DocumentApproved(Metadata(), Guid.NewGuid(), "TEST", Guid.NewGuid(), Guid.Empty, false, DocumentSummary.Empty()), default));
     }
+
+    [Fact]
+    public async Task StepOverdueNotifiesAssigneesWithReviewLinkAndPreservesReadStateOnRetry()
+    {
+        var assigneeA = Guid.NewGuid();
+        var assigneeB = Guid.NewGuid();
+        var document = Guid.NewGuid();
+        var e = new StepOverdue(Metadata(), Guid.NewGuid(), Guid.NewGuid(), "Trưởng phòng Kinh doanh",
+            [assigneeA, assigneeB, assigneeA], Instant.FromUtc(2026, 11, 16, 12, 0), "CONTRACT", document);
+
+        await using var scope = Fixture.App.Services.CreateAsyncScope();
+        var handler = scope.ServiceProvider.GetRequiredService<StepOverdueNotificationHandler>();
+        await handler.HandleAsync(e, default);
+
+        Assert.Equal(2, await Rows(e.Metadata.EventId));
+        Assert.Equal(2, await CountAsync("""
+            SELECT count(*) FROM notification.notification
+            WHERE source_event_id=@eventId
+              AND type='workflow.StepOverdue'
+              AND title='Hợp đồng quá hạn phê duyệt'
+              AND body='Bước "Trưởng phòng Kinh doanh" của hợp đồng đang chờ bạn phê duyệt đã quá hạn SLA.'
+              AND link=@link
+            """, new { eventId = e.Metadata.EventId, link = $"/review/CONTRACT/{document:D}" }));
+
+        await ExecuteAsync("UPDATE notification.notification SET read_at='2026-11-17T00:00:00Z' WHERE source_event_id=@eventId",
+            new { eventId = e.Metadata.EventId });
+        await handler.HandleAsync(e, default);
+        Assert.Equal(2, await Rows(e.Metadata.EventId));
+        Assert.Equal(2, await CountAsync("""
+            SELECT count(*) FROM notification.notification
+            WHERE source_event_id=@eventId AND read_at='2026-11-17T00:00:00Z'
+            """, new { eventId = e.Metadata.EventId }));
+    }
 }

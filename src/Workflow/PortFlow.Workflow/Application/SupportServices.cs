@@ -197,7 +197,7 @@ public sealed class SlaService(
         instance.MarkOverdueNotified(stepId, clock.Now());
         await translator.SaveAsync(db, ct);
         await events.PublishAsync(new StepOverdue(eventMetadata.Create(), instance.Id, step.Id, step.Name,
-            step.AssigneeUserIds, step.DueAt), ct);
+            step.AssigneeUserIds, step.DueAt, instance.DocumentType, instance.DocumentId), ct);
         return true;
     }
 }
