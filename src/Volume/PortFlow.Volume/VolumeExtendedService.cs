@@ -7,7 +7,7 @@ namespace PortFlow.Volume;
 
 public sealed record RecordListQuery(string? ServiceCode, VolumeRecordStatus? Status, DateOnly? From, DateOnly? To, int Page = 1, int Size = 50);
 public sealed record RecordPage(IReadOnlyList<RecordResponse> Items, int Page, int Size, int Total);
-public sealed record ConfirmRecordsRequest(IReadOnlyList<Guid>? RecordIds = null, bool All = false);
+public sealed record ConfirmRecordsRequest(IReadOnlyList<Guid>? RecordIds = null, bool All = false, string? Note = null);
 public sealed record ConfirmRecordsResult(int Confirmed);
 public sealed record UpdateRecordRequest(string ServiceCode, DateOnly OccurredOn, decimal Quantity, string Uom, string? Note, long Version);
 public sealed record ServiceDailyTotal(string ServiceCode, string Uom, decimal Total, IReadOnlyList<DailyQuantity> Daily);
@@ -61,13 +61,36 @@ public sealed class VolumeExtendedService(
             var pending = db.Records.Where(x => x.PeriodId == periodId && x.Status == VolumeRecordStatus.PENDING_RECONCILE);
             var rows = request.All ? await pending.ToListAsync(token) : await pending.Where(x => ids.Contains(x.Id)).ToListAsync(token);
             if (!request.All && rows.Count != ids.Length) throw VolumeErrors.Invalid("One or more records are not pending reconciliation");
-            foreach (var row in rows) row.Confirm();
+            var user = users.Current();
+            foreach (var row in rows) row.Confirm(user.Id, user.FullName, request.Note);
             if (rows.Count > 0)
             {
+                var parentIds = rows.Where(r => r.ParentRecordId is not null).Select(r => r.ParentRecordId!.Value).Distinct().ToArray();
+                var parents = parentIds.Length > 0
+                    ? await db.Records.AsNoTracking().Where(x => parentIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, token)
+                    : new Dictionary<Guid, VolumeRecord>();
                 await db.SaveChangesAsync(token);
-                var user = users.Current();
+                var pairs = rows
+                    .Where(r => r.ParentRecordId is { } pid && parents.ContainsKey(pid))
+                    .Select(r =>
+                    {
+                        var p = parents[r.ParentRecordId!.Value];
+                        return new
+                        {
+                            requestRecordId = p.Id,
+                            actualRecordId = r.Id,
+                            serviceCode = r.ServiceCode,
+                            requestedQuantity = p.Quantity,
+                            actualQuantity = r.Quantity,
+                            difference = r.Quantity - p.Quantity,
+                            requestedBy = p.CreatedByName,
+                            actualBy = r.CreatedByName,
+                            reconciledBy = user.FullName,
+                        };
+                    }).ToArray();
                 await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "VOLUME_PERIOD", periodId,
-                    "VOLUME_PERIOD", periodId, "RECORDS_CONFIRMED", Payload: new { recordIds = rows.Select(x => x.Id), count = rows.Count }), token);
+                    "VOLUME_PERIOD", periodId, "RECORDS_CONFIRMED", Note: request.Note,
+                    Payload: new { recordIds = rows.Select(x => x.Id), count = rows.Count, reconciledPairs = pairs }), token);
             }
             return new ConfirmRecordsResult(rows.Count);
         }, ct);
@@ -130,12 +153,12 @@ public sealed class VolumeExtendedService(
     {
         var period = await db.Periods.AsNoTracking().SingleOrDefaultAsync(x => x.Id == periodId, ct)
             ?? throw VolumeErrors.Exception(VolumeErrors.PeriodNotFound);
-        var grouped = await db.Records.AsNoTracking().Where(x => x.PeriodId == periodId)
+        var grouped = await db.Records.AsNoTracking().Where(x => x.PeriodId == periodId && x.RecordKind != VolumeRecordKind.REQUEST)
             .GroupBy(x => new { x.ServiceCode, x.Uom })
             .Select(g => new { g.Key.ServiceCode, g.Key.Uom, Total = g.Sum(x => x.Quantity) })
             .ToListAsync(ct);
         var dailyRows = includeDaily
-            ? (await db.Records.AsNoTracking().Where(x => x.PeriodId == periodId)
+            ? (await db.Records.AsNoTracking().Where(x => x.PeriodId == periodId && x.RecordKind != VolumeRecordKind.REQUEST)
                 .GroupBy(x => new { x.ServiceCode, x.Uom, x.OccurredOn })
                 .Select(g => new { g.Key.ServiceCode, g.Key.Uom, Date = g.Key.OccurredOn, Quantity = g.Sum(x => x.Quantity) })
                 .OrderBy(x => x.Date).ThenBy(x => x.ServiceCode).ToListAsync(ct))
@@ -168,7 +191,7 @@ public sealed class VolumeExtendedService(
     {
         tx.RequireTransaction();
         _ = await GetLockedPeriodAsync(periodId, ct);
-        var rows = await db.Records.AsNoTracking().Where(x => x.PeriodId == periodId && x.Status == VolumeRecordStatus.CONFIRMED)
+        var rows = await db.Records.AsNoTracking().Where(x => x.PeriodId == periodId && x.Status == VolumeRecordStatus.CONFIRMED && x.RecordKind != VolumeRecordKind.REQUEST)
             .GroupBy(x => new { x.ServiceCode, x.Uom, x.OccurredOn })
             .Select(g => new { g.Key.ServiceCode, g.Key.Uom, Date = g.Key.OccurredOn, Quantity = g.Sum(x => x.Quantity) })
             .OrderBy(x => x.Date).ThenBy(x => x.ServiceCode).ToListAsync(ct);
@@ -181,7 +204,7 @@ public sealed class VolumeExtendedService(
         tx.RequireTransaction();
         _ = await GetLockedPeriodAsync(periodId, ct);
         return await db.Records.AsNoTracking().Where(x => x.PeriodId == periodId && x.ServiceCode == serviceCode &&
-                x.Status == VolumeRecordStatus.CONFIRMED && x.OccurredOn >= from && x.OccurredOn <= to)
+                x.Status == VolumeRecordStatus.CONFIRMED && x.RecordKind != VolumeRecordKind.REQUEST && x.OccurredOn >= from && x.OccurredOn <= to)
             .SumAsync(x => (decimal?)x.Quantity, ct) ?? 0m;
     }
 
@@ -190,7 +213,7 @@ public sealed class VolumeExtendedService(
         if (lastNPeriods is < 1 or > 100) throw VolumeErrors.Invalid("lastNPeriods must be between 1 and 100");
         var periods = await db.Periods.AsNoTracking().Where(x => x.ContractId == contractId && x.Status == PeriodStatus.LOCKED)
             .OrderByDescending(x => x.PeriodTo).Take(lastNPeriods).Select(x => x.Id).ToListAsync(ct);
-        return await db.Records.AsNoTracking().Where(x => periods.Contains(x.PeriodId) && x.ServiceCode == serviceCode && x.Status == VolumeRecordStatus.CONFIRMED)
+        return await db.Records.AsNoTracking().Where(x => periods.Contains(x.PeriodId) && x.ServiceCode == serviceCode && x.Status == VolumeRecordStatus.CONFIRMED && x.RecordKind != VolumeRecordKind.REQUEST)
             .GroupBy(x => x.Uom).Select(g => new ServiceTotal(serviceCode, g.Key, g.Sum(x => x.Quantity))).ToListAsync(ct);
     }
 
@@ -198,6 +221,5 @@ public sealed class VolumeExtendedService(
         await db.Periods.FromSqlInterpolated($"SELECT * FROM volume.volume_period WHERE id = {periodId} FOR UPDATE")
             .SingleOrDefaultAsync(ct) ?? throw VolumeErrors.Exception(VolumeErrors.PeriodNotFound);
 
-    private static RecordResponse Map(VolumeRecord record) => new(record.Id, record.ServiceCode, record.OccurredOn,
-        record.Quantity, record.Uom, record.Source, record.Reference, record.Status, record.Note, record.Version);
+    private static RecordResponse Map(VolumeRecord record) => VolumeService.ToResponse(record);
 }

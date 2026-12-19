@@ -1,3 +1,4 @@
+using Dapper;
 using PortFlow.Shared.Audit;
 using System.Text;
 using Microsoft.AspNetCore.Authorization;
@@ -6,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using PortFlow.Identity.Api;
 using PortFlow.Contract.Api;
 using PortFlow.Shared.Domain;
+using PortFlow.Shared.Persistence;
 using PortFlow.Shared.Security;
 
 namespace PortFlow.Audit;
@@ -17,7 +19,7 @@ public sealed class AuditController(AuditQueryService query) : ControllerBase
     public Task<AuditPage> Timeline(string rootType, Guid rootId, string? kinds = null, int page = 1, int size = 200, CancellationToken ct = default) =>
         query.TimelineAsync(rootType, rootId, kinds, page, size, ct);
 
-    [HttpGet, RequirePermission(Permission.AUDIT_READ_ALL)]
+    [HttpGet, Authorize]
     public Task<AuditPage> Search(string? entityType, Guid? entityId, Guid? actorId, string? action,
         DateTimeOffset? from, DateTimeOffset? to, string? correlationId, int page = 1, int size = 50,
         CancellationToken ct = default) =>
@@ -47,8 +49,63 @@ public sealed record AuditExportQuery(string? RootType, Guid? RootId, Guid? Acto
     DateTimeOffset? From, DateTimeOffset? To, string? CorrelationId);
 
 public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender, ICurrentUserProvider users,
-    IScopePermissionEvaluator scopes, IContractQuery contracts)
+    IScopePermissionEvaluator scopes, IContractQuery contracts, DbSession session)
 {
+    private static bool IsDepartmentManager(ICurrentUser user) =>
+        user.Roles.Contains("SALES_MANAGER")
+        || user.Roles.Contains("OPERATIONS_LEAD")
+        || user.Roles.Contains("CHIEF_ACCOUNTANT");
+
+    private async Task<Guid[]?> GetScopeActorIdsAsync(ICurrentUser user, CancellationToken ct)
+    {
+        if (user.Permissions.Contains(Permission.AUDIT_READ_ALL))
+            return null;
+        if (IsDepartmentManager(user) && user.DepartmentId is { } deptId)
+        {
+            var conn = await session.OpenAsync(ct);
+            var memberIds = (await conn.QueryAsync<Guid>(new CommandDefinition(
+                "SELECT id FROM identity.app_user WHERE department_id = @deptId",
+                new { deptId }, cancellationToken: ct))).ToHashSet();
+            memberIds.Add(user.Id);
+            return [.. memberIds];
+        }
+        return [user.Id];
+    }
+
+    private async Task<Guid[]> GetAccessibleRootIdsAsync(ICurrentUser user, Guid[] actorIds, CancellationToken ct)
+    {
+        var conn = await session.OpenAsync(ct);
+        var roots = new HashSet<Guid>();
+
+        var auditRoots = await conn.QueryAsync<Guid>(new CommandDefinition(
+            """
+            SELECT DISTINCT root_id FROM audit.audit_entry
+            WHERE actor_id = ANY(@actorIds) OR on_behalf_of = ANY(@actorIds)
+            """, new { actorIds }, cancellationToken: ct));
+        foreach (var id in auditRoots) roots.Add(id);
+
+        var workflowRoots = await conn.QueryAsync<Guid>(new CommandDefinition(
+            """
+            SELECT DISTINCT wi.document_id
+            FROM workflow.workflow_instance wi
+            LEFT JOIN workflow.step_instance si ON si.instance_id = wi.id
+            WHERE wi.submitter_id = ANY(@actorIds)
+               OR si.acted_by = ANY(@actorIds)
+               OR si.assignee_user_ids && @actorIds
+            """, new { actorIds }, cancellationToken: ct));
+        foreach (var id in workflowRoots) roots.Add(id);
+
+        if (IsDepartmentManager(user) && user.DepartmentId is { } deptId)
+        {
+            var deptContracts = await conn.QueryAsync<Guid>(new CommandDefinition(
+                "SELECT id FROM contract.contract WHERE owner_department_id = @deptId",
+                new { deptId }, cancellationToken: ct));
+            foreach (var id in deptContracts) roots.Add(id);
+        }
+
+        return [.. roots];
+    }
+
     public async Task<AuditPage> TimelineAsync(string root, Guid id, string? kinds, int page, int size, CancellationToken ct)
     {
         await RequireRootAccessAsync(root, id, ct);
@@ -72,9 +129,19 @@ public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender
 
     public async Task<AuditPage> SearchAsync(AuditSearchQuery filter, CancellationToken ct)
     {
+        var user = RequireAuditRead();
         ValidateRange(filter.From, filter.To);
         var query = Filter(db.Entries.AsNoTracking(), filter.EntityType, filter.EntityId, filter.ActorId,
             filter.Action, filter.From, filter.To, filter.CorrelationId);
+        var actorIds = await GetScopeActorIdsAsync(user, ct);
+        if (actorIds is not null)
+        {
+            var accessibleRoots = await GetAccessibleRootIdsAsync(user, actorIds, ct);
+            query = query.Where(x =>
+                (x.ActorId != null && actorIds.Contains(x.ActorId.Value))
+                || (x.OnBehalfOf != null && actorIds.Contains(x.OnBehalfOf.Value))
+                || accessibleRoots.Contains(x.RootId));
+        }
         return await PageAsync(query.OrderByDescending(x => x.Id), filter.Page, filter.Size, ct);
     }
 
@@ -99,13 +166,49 @@ public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender
     private async Task RequireRootAccessAsync(string root, Guid id, CancellationToken ct)
     {
         var user = RequireAuditRead();
-        // ReadAll already authorizes searching the full audit log.
-        if (user.Permissions.Contains(Permission.AUDIT_READ_ALL) || root is not ("CONTRACT" or "ADDENDUM"))
+        if (user.Permissions.Contains(Permission.AUDIT_READ_ALL))
             return;
-        if (!user.Permissions.Contains(Permission.CONTRACT_READ))
+
+        var requiredPermission = root switch
+        {
+            "CONTRACT" or "ADDENDUM" => Permission.CONTRACT_READ,
+            "VOLUME_PERIOD" or "VOLUME_RECORD" => Permission.VOLUME_READ,
+            "PAYMENT_SHEET" => Permission.PAYMENT_SHEET_READ,
+            "PRICE_LIST" => Permission.PRICE_LIST_READ,
+            "CUSTOMER" => Permission.CUSTOMER_READ,
+            _ => null
+        };
+        if (requiredPermission is not null && !user.Permissions.Contains(requiredPermission))
             throw new DomainException(SysErrorCode.SYS_FORBIDDEN);
-        if (!await scopes.HasPermissionAsync(user, id, root, ct))
-            throw new DomainException(SysErrorCode.SYS_NOT_FOUND);
+
+        var actorIds = await GetScopeActorIdsAsync(user, ct);
+        if (actorIds is null) return;
+
+        if (IsDepartmentManager(user) && root is "CONTRACT" or "ADDENDUM" && await scopes.HasPermissionAsync(user, id, root, ct))
+            return;
+
+        var hasAuditInvolvement = await db.Entries.AsNoTracking().AnyAsync(x =>
+            x.RootType == root && x.RootId == id &&
+            ((x.ActorId != null && actorIds.Contains(x.ActorId.Value))
+             || (x.OnBehalfOf != null && actorIds.Contains(x.OnBehalfOf.Value))), ct);
+        if (hasAuditInvolvement) return;
+
+        var conn = await session.OpenAsync(ct);
+        var hasWorkflowInvolvement = await conn.ExecuteScalarAsync<bool>(new CommandDefinition(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM workflow.workflow_instance wi
+                LEFT JOIN workflow.step_instance si ON si.instance_id = wi.id
+                WHERE wi.document_id = @id
+                  AND (wi.submitter_id = ANY(@actorIds)
+                       OR si.acted_by = ANY(@actorIds)
+                       OR si.assignee_user_ids && @actorIds)
+            )
+            """, new { id, actorIds }, cancellationToken: ct));
+        if (hasWorkflowInvolvement) return;
+
+        throw new DomainException(SysErrorCode.SYS_FORBIDDEN);
     }
 
     public async Task<VerifyResult> VerifyAsync(DateTimeOffset? from, DateTimeOffset? to, CancellationToken ct)

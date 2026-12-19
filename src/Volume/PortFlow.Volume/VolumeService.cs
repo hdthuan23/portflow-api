@@ -11,7 +11,7 @@ using Npgsql;
 namespace PortFlow.Volume;
 
 public sealed record CreatePeriodRequest(Guid ContractId, Guid CustomerId, DateOnly PeriodFrom, DateOnly PeriodTo);
-public sealed record RecordRequest(string ServiceCode, DateOnly OccurredOn, decimal Quantity, string Uom, VolumeRecordSource Source = VolumeRecordSource.MANUAL, Guid? ImportBatchId = null, string? Reference = null, VolumeRecordStatus Status = VolumeRecordStatus.CONFIRMED, string? Note = null);
+public sealed record RecordRequest(string ServiceCode, DateOnly OccurredOn, decimal Quantity, string Uom, VolumeRecordSource Source = VolumeRecordSource.MANUAL, Guid? ImportBatchId = null, string? Reference = null, VolumeRecordStatus Status = VolumeRecordStatus.CONFIRMED, string? Note = null, VolumeRecordKind RecordKind = VolumeRecordKind.ACTUAL, Guid? ParentRecordId = null);
 public sealed record PeriodResponse(
     Guid Id,
     Guid ContractId,
@@ -28,7 +28,7 @@ public sealed record PeriodResponse(
     string? LastReopenReason = null,
     long Version = 0,
     int PendingCount = 0);
-public sealed record RecordResponse(Guid Id, string ServiceCode, DateOnly OccurredOn, decimal Quantity, string Uom, VolumeRecordSource Source, string? Reference, VolumeRecordStatus Status, string? Note, long Version = 0);
+public sealed record RecordResponse(Guid Id, string ServiceCode, DateOnly OccurredOn, decimal Quantity, string Uom, VolumeRecordSource Source, string? Reference, VolumeRecordStatus Status, string? Note, long Version = 0, VolumeRecordKind RecordKind = VolumeRecordKind.ACTUAL, Guid? ParentRecordId = null, Guid? CreatedBy = null, string? CreatedByName = null, DateTimeOffset? CreatedAt = null, Guid? ReconciledBy = null, string? ReconciledByName = null, DateTimeOffset? ReconciledAt = null, string? ReconcileNote = null);
 public sealed record HoldResponse(Guid PeriodId, Guid SheetId, int LockSeq, DateTimeOffset AcquiredAt, DateTimeOffset? ReleasedAt);
 public sealed record PeriodListItem(Guid Id, Guid ContractId, Guid CustomerId, DateOnly PeriodFrom, DateOnly PeriodTo, PeriodStatus Status, int LockSeq, string ContractNumber, string CustomerName);
 public sealed record PeriodContractMetadata(string ContractNumber, string CustomerName);
@@ -110,7 +110,10 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
         if (!period.CanEdit) throw VolumeErrors.Exception(VolumeErrors.PeriodLocked);
         if (requests.Count == 0) return new BatchResult(0, 0);
         var eligible = await eligibility.LoadAsync(period, token);
+        var currentUser = users.Current();
         var inserted = 0; var updated = 0;
+        var stepAudits = new List<AuditRecord>();
+        var linkedParentsInBatch = new HashSet<Guid>();
         foreach (var r in requests)
         {
             if (r.Source == VolumeRecordSource.IMPORT || r.ImportBatchId is not null)
@@ -120,22 +123,60 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
             if (expectedUom is null) throw VolumeErrors.Exception(VolumeErrors.UnknownService);
             if (!string.Equals(expectedUom, r.Uom, StringComparison.OrdinalIgnoreCase))
                 throw VolumeErrors.Exception(VolumeErrors.UomMismatch);
+
+            VolumeRecord? parentRecord = null;
+            if (r.ParentRecordId is { } parentId)
+            {
+                if (r.RecordKind != VolumeRecordKind.ACTUAL)
+                    throw VolumeErrors.Invalid("Chỉ bản ghi thực tế (ACTUAL) mới được liên kết với bản ghi yêu cầu.");
+                parentRecord = await db.Records.SingleOrDefaultAsync(x => x.Id == parentId && x.PeriodId == periodId, token)
+                    ?? throw VolumeErrors.Exception(VolumeErrors.RecordNotFound);
+                if (parentRecord.RecordKind != VolumeRecordKind.REQUEST)
+                    throw VolumeErrors.Invalid("Bản ghi liên kết phải là bản ghi Yêu cầu khách hàng (REQUEST).");
+                if (!string.Equals(parentRecord.ServiceCode, r.ServiceCode, StringComparison.OrdinalIgnoreCase))
+                    throw VolumeErrors.Invalid("Mã dịch vụ thực tế phải khớp với bản ghi yêu cầu.");
+                var alreadyLinked = !linkedParentsInBatch.Add(parentId)
+                    || await db.Records.AnyAsync(x => x.PeriodId == periodId && x.ParentRecordId == parentId, token);
+                if (alreadyLinked)
+                    throw VolumeErrors.Invalid("Bản ghi yêu cầu này đã được ghi nhận sản lượng thực tế, không thể tạo thêm.");
+            }
+
+            var targetStatus = r.RecordKind == VolumeRecordKind.REQUEST
+                ? VolumeRecordStatus.PENDING_RECONCILE
+                : (parentRecord is not null ? VolumeRecordStatus.PENDING_RECONCILE : r.Status);
+
             var existing = r.Reference is null ? null : await db.Records.SingleOrDefaultAsync(x => x.PeriodId == periodId && x.Source == r.Source && x.Reference == r.Reference, token);
             if (existing is not null)
             {
-                existing.Update(r.ServiceCode, r.OccurredOn, r.Quantity, expectedUom, r.Status, r.Note);
+                existing.Update(r.ServiceCode, r.OccurredOn, r.Quantity, expectedUom, targetStatus, r.Note);
                 updated++;
                 continue;
             }
 
-            db.Records.Add(new VolumeRecord(Guid.NewGuid(), periodId, r.ServiceCode, r.OccurredOn, r.Quantity, expectedUom, r.Source, r.ImportBatchId, r.Reference, r.Status, r.Note)); inserted++;
+            var newId = Guid.NewGuid();
+            db.Records.Add(new VolumeRecord(newId, periodId, r.ServiceCode, r.OccurredOn, r.Quantity, expectedUom, r.Source, r.ImportBatchId, r.Reference, targetStatus, r.Note, r.RecordKind, r.ParentRecordId, currentUser.Id, currentUser.FullName));
+            inserted++;
+
+            if (r.RecordKind == VolumeRecordKind.REQUEST)
+            {
+                stepAudits.Add(new(AuditKind.BUSINESS, currentUser.Id, currentUser.FullName, "VOLUME_RECORD", newId, "VOLUME_PERIOD", periodId,
+                    "RECORD_REQUESTED", ToStatus: targetStatus.ToString(), Note: r.Note,
+                    Payload: new { serviceCode = r.ServiceCode, occurredOn = r.OccurredOn, requestedQuantity = r.Quantity, uom = expectedUom }));
+            }
+            else if (parentRecord is not null)
+            {
+                stepAudits.Add(new(AuditKind.BUSINESS, currentUser.Id, currentUser.FullName, "VOLUME_RECORD", newId, "VOLUME_PERIOD", periodId,
+                    "RECORD_ACTUAL_LINKED", ToStatus: targetStatus.ToString(), Note: r.Note,
+                    Payload: new { parentRecordId = parentRecord.Id, serviceCode = r.ServiceCode, occurredOn = r.OccurredOn, requestedQuantity = parentRecord.Quantity, actualQuantity = r.Quantity, difference = r.Quantity - parentRecord.Quantity, uom = expectedUom }));
+            }
         }
 
         await db.SaveChangesAsync(token);
         if (inserted > 0 || updated > 0)
         {
-            var user = users.Current();
-            await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "VOLUME_PERIOD", periodId, "VOLUME_PERIOD", periodId, "RECORDS_BATCH_UPSERTED", Payload: new { inserted, updated }), token);
+            foreach (var entry in stepAudits)
+                await audit.AppendAsync(entry, token);
+            await audit.AppendAsync(new(AuditKind.BUSINESS, currentUser.Id, currentUser.FullName, "VOLUME_PERIOD", periodId, "VOLUME_PERIOD", periodId, "RECORDS_BATCH_UPSERTED", Payload: new { inserted, updated }), token);
         }
 
         return new BatchResult(inserted, updated);
@@ -206,9 +247,13 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
         await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "BILLING_HOLD", sheetId, "VOLUME_PERIOD", periodId, "RELEASE", Note: "Nhả giữ kỳ"), token);
     }, ct);
 
+    internal static RecordResponse ToResponse(VolumeRecord r) => new(
+        r.Id, r.ServiceCode, r.OccurredOn, r.Quantity, r.Uom, r.Source, r.Reference, r.Status, r.Note, r.Version,
+        r.RecordKind, r.ParentRecordId, r.CreatedBy, r.CreatedByName, r.CreatedAt, r.ReconciledBy, r.ReconciledByName, r.ReconciledAt, r.ReconcileNote);
+
     private static PeriodResponse? Map(VolumePeriod? p) => p is null ? null : new(
         p.Id, p.ContractId, p.CustomerId, p.PeriodFrom, p.PeriodTo, p.Status, p.LockSeq,
-        p.Records.Select(r => new RecordResponse(r.Id, r.ServiceCode, r.OccurredOn, r.Quantity, r.Uom, r.Source, r.Reference, r.Status, r.Note, r.Version)).ToList(),
+        p.Records.Select(ToResponse).ToList(),
         p.Holds.Select(h => new HoldResponse(h.PeriodId, h.SheetId, h.LockSeq, h.AcquiredAt, h.ReleasedAt)).ToList(),
         p.LockedAt, p.LockedBy, p.ReopenCount, p.LastReopenReason, p.Version ?? 0,
         p.Records.Count(x => x.Status == VolumeRecordStatus.PENDING_RECONCILE));
