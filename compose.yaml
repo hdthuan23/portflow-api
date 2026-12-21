@@ -5,9 +5,11 @@
 # esign-simulator (F08): profile "app" cùng api/worker; api + worker bật Portflow:ESign (giống appsettings.dev.json nhưng trỏ theo tên service).
 x-esign-env: &esign-env
   Portflow__ESign__Enabled: "true"
+  Portflow__ESign__RequireOtp: "true"
   Portflow__ESign__Provider: simulator
   Portflow__ESign__DocumentTypes__0: CONTRACT
   Portflow__ESign__DocumentTypes__1: PAYMENT_SHEET
+  Portflow__ESign__DocumentTypes__2: ADDENDUM
   Portflow__ESign__BaseUrl: http://esign-simulator:8090
   Portflow__ESign__ApiKey: portflow-local-simulator-key
   Portflow__ESign__WebhookSecret: portflow-local-webhook-secret-development-only
