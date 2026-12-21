@@ -79,6 +79,8 @@ public sealed record SheetDetail(SheetRow Sheet, IReadOnlyList<LineRow> Lines)
 {
     public string? ContractNumber { get; init; }
     public string? CustomerName { get; init; }
+    public string? CreatedByName { get; init; }
+    public string? ReconciledByName { get; init; }
     public PendingCorrection? PendingCorrection { get; init; }
 }
 public sealed record EditBillingLine(decimal Delta, string Reason, long ExpectedVersion);

@@ -12,6 +12,7 @@ using PortFlow.ESign.Application;
 using PortFlow.ESign.Infrastructure;
 using PortFlow.Shared.Outbox;
 using PortFlow.Shared.Scheduling;
+using PortFlow.Shared.Security;
 using PortFlow.Workflow.Api.Events;
 
 namespace PortFlow.ESign;
@@ -39,6 +40,9 @@ public static class ESignModule
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHealthChecks().AddCheck<SigningHealthCheck>("esign");
         services.AddScoped<SigningService>(); services.AddScoped<ISigningService>(sp => sp.GetRequiredService<SigningService>());
+        services.AddScoped<ISmsSender, SimulatorSmsSender>();
+        services.AddScoped<SigningOtpService>();
+        services.AddScoped<ISigningOtpGuard>(sp => sp.GetRequiredService<SigningOtpService>());
         services.AddHttpClient<IESignProvider, SimulatorProvider>(http => http.Timeout = TimeSpan.FromSeconds(15))
             .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddScheduledJob<SigningSender>(); services.AddScheduledJob<SigningWebhookWorker>(); services.AddScheduledJob<SigningReconciler>();

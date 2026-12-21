@@ -3,10 +3,13 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 
+using Microsoft.Extensions.DependencyInjection;
+
 using NodaTime;
 
 using PortFlow.Contract.Application;
 using PortFlow.Contract.Domain;
+using PortFlow.ESign.Api;
 using PortFlow.Identity.Api;
 using PortFlow.Shared.Idempotency;
 using PortFlow.Shared.Attachment;
@@ -15,7 +18,7 @@ using PortFlow.Shared.Security;
 namespace PortFlow.Contract.Web;
 
 [ApiController, Route("api/v1")]
-public sealed class AddendumController(AddendumCommandService addenda, IUserDirectory users, ICurrentUserProvider current, IAttachmentService attachments) : ControllerBase
+public sealed class AddendumController(AddendumCommandService addenda, IUserDirectory users, ICurrentUserProvider current, IAttachmentService attachments, IServiceProvider services, ISigningOtpGuard otpGuard) : ControllerBase
 {
     private CancellationToken Ct => HttpContext.RequestAborted;
 
@@ -53,6 +56,15 @@ public sealed class AddendumController(AddendumCommandService addenda, IUserDire
 
     [HttpPost("addenda/{id:guid}/cancel"), Idempotent, RequirePermission(Permission.ADDENDUM_CREATE)]
     public async Task<ActionResult<AddendumResponse>> Cancel(Guid id, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ContractController.ReasonRequest? request) => Ok(await ResponseAsync(await addenda.CancelAsync(current.Current(), id, request?.Reason, Ct)));
+
+    [HttpPost("addenda/{id:guid}/send-esign"), Idempotent, RequirePermission(Permission.ADDENDUM_SUBMIT)]
+    public async Task<ActionResult<AddendumResponse>> SendESign(Guid id, [FromHeader(Name = ISigningOtpGuard.HeaderName)] string? otpChallenge)
+    {
+        await otpGuard.RequireVerifiedAsync(ISigningOtpGuard.ParseHeader(otpChallenge), "ADDENDUM", id, Ct);
+        var signing = services.GetRequiredService<ISigningService>();
+        await signing.RequestAsync("ADDENDUM", id, current.Current(), Ct);
+        return Ok(await ResponseAsync(await addenda.GetAsync(current.Current(), id, Ct)));
+    }
     private async Task<AddendumResponse> ResponseAsync(Addendum a)
     {
         var user = current.Current();
@@ -63,8 +75,15 @@ public sealed class AddendumController(AddendumCommandService addenda, IUserDire
     public sealed record AddendumRequest(AddendumType? Type, LocalDate? EffectiveFrom, Dictionary<string, JsonElement>? Changes);
     public sealed record AddendumResponse(Guid Id, Guid ContractId, string Number, AddendumType Type, LocalDate EffectiveFrom, AddendumChanges Changes, string Status, int Revision, Guid? SubmitterId, Instant? AppliedAt, string? CancelReason, long? Version, Instant CreatedAt, Instant UpdatedAt, IReadOnlyList<string> AllowedActions, IReadOnlyList<AttachmentRef> Attachments)
     {
+        public bool RequiresESign { get; init; }
+        public string SigningState { get; init; } = "NOT_REQUIRED";
         public AddendumSubmitBlock? SubmitBlock { get; init; }
 
-        public static AddendumResponse Of(Addendum a, ICurrentUser user, IReadOnlyList<string>? actions = null, IReadOnlyList<AttachmentRef>? files = null) => new(a.Id, a.ContractId, a.Number, a.Type, a.EffectiveFrom, a.Changes, a.Status.ToString(), a.Revision, a.SubmitterId, a.AppliedAt, a.CancelReason, a.Version, a.CreatedAt, a.UpdatedAt, actions ?? AddendumCommandService.AllowedActions(a, user), files ?? []);
+        public static AddendumResponse Of(Addendum a, ICurrentUser user, IReadOnlyList<string>? actions = null, IReadOnlyList<AttachmentRef>? files = null) =>
+            new(a.Id, a.ContractId, a.Number, a.Type, a.EffectiveFrom, a.Changes, a.Status.ToString(), a.Revision, a.SubmitterId, a.AppliedAt, a.CancelReason, a.Version, a.CreatedAt, a.UpdatedAt, actions ?? AddendumCommandService.AllowedActions(a, user), files ?? [])
+            {
+                RequiresESign = a.RequiresESign,
+                SigningState = a.SigningState.ToString(),
+            };
     }
 }

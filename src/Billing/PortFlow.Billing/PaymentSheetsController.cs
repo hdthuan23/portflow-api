@@ -6,7 +6,7 @@ namespace PortFlow.Billing;
 
 [ApiController]
 [Route("api/v1/payment-sheets")]
-public sealed class PaymentSheetsController(BillingService billing, ICurrentUserProvider users, BillingDocumentRenderer renderer) : ControllerBase
+public sealed class PaymentSheetsController(BillingService billing, ICurrentUserProvider users, BillingDocumentRenderer renderer, ISigningOtpGuard otpGuard) : ControllerBase
 {
     [HttpGet]
     [RequirePermission("PaymentSheet.Read")]
@@ -45,7 +45,11 @@ public sealed class PaymentSheetsController(BillingService billing, ICurrentUser
     public async Task<ActionResult<SheetDetail>> Submit(Guid id, BillingVersion request) => Ok(await billing.SubmitAsync(id, request, HttpContext.RequestAborted));
 
     [HttpPost("{id:guid}/send-esign"), RequirePermission("PaymentSheet.SendESign"), Idempotent]
-    public async Task<ActionResult<SheetDetail>> SendSigning(Guid id) => Ok(await billing.SendSigningAsync(id, HttpContext.RequestAborted));
+    public async Task<ActionResult<SheetDetail>> SendSigning(Guid id, [FromHeader(Name = ISigningOtpGuard.HeaderName)] string? otpChallenge)
+    {
+        await otpGuard.RequireVerifiedAsync(ISigningOtpGuard.ParseHeader(otpChallenge), "PAYMENT_SHEET", id, HttpContext.RequestAborted);
+        return Ok(await billing.SendSigningAsync(id, HttpContext.RequestAborted));
+    }
 
     [HttpPost("{id:guid}/issue"), RequirePermission("PaymentSheet.Publish"), Idempotent]
     public async Task<ActionResult<SheetDetail>> Issue(Guid id, BillingVersion request) => Ok(await billing.IssueAsync(id, request, HttpContext.RequestAborted));

@@ -28,6 +28,9 @@ public sealed class ContractAttachmentPolicy(ContractAccess access, ICurrentUser
         if (!users.Current().Permissions.Contains(Permission.CONTRACT_READ))
             throw new DomainException(SysErrorCode.SYS_FORBIDDEN, "Missing permission Contract.Read");
     }
+
+    public async Task<string?> ResolveDocumentCodeAsync(Guid id, CancellationToken ct) =>
+        (await access.ContractAsync(null, id, ct)).Number;
 }
 
 public sealed class AddendumAttachmentPolicy(ContractAccess access, ICurrentUserProvider users) : IAttachmentAccessPolicy
@@ -49,6 +52,9 @@ public sealed class AddendumAttachmentPolicy(ContractAccess access, ICurrentUser
         if (!users.Current().Permissions.Contains(Permission.CONTRACT_READ))
             throw new DomainException(SysErrorCode.SYS_FORBIDDEN, "Missing permission Contract.Read");
     }
+
+    public async Task<string?> ResolveDocumentCodeAsync(Guid id, CancellationToken ct) =>
+        (await access.AddendumAsync(null, id, ct)).Number;
 }
 
 public sealed class CustomerSuspendedListener(ContractReadRepository reads, ILogger<CustomerSuspendedListener> log) : IDomainEventListener<CustomerSuspended>

@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -67,6 +67,7 @@ public sealed class VolumeImportService(
             var serviceCode = Read("serviceCode");
             var rawDate = Read("occurredOn");
             var rawQuantity = Read("quantity");
+            var rawCustomerQty = Read("customerReportedQuantity");
             var suppliedUom = Read("uom");
             var reference = Read("reference");
             var note = Read("note");
@@ -94,13 +95,23 @@ public sealed class VolumeImportService(
                 || quantity <= 0 || decimal.Round(quantity, 3) != quantity)
                 rowErrors.Add(new(rowNumber, "quantity", "VOL_QUANTITY_INVALID", "Quantity must be positive with at most 3 decimal places", rawQuantity));
 
+            decimal? customerQty = null;
+            if (rawCustomerQty.Length > 0)
+            {
+                if (!decimal.TryParse(rawCustomerQty, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedCustomerQty)
+                    || parsedCustomerQty < 0 || decimal.Round(parsedCustomerQty, 3) != parsedCustomerQty)
+                    rowErrors.Add(new(rowNumber, "customerReportedQuantity", "VOL_QUANTITY_INVALID", "Customer reported quantity must be non-negative with at most 3 decimal places", rawCustomerQty));
+                else
+                    customerQty = parsedCustomerQty;
+            }
+
             if (reference.Length > 0 && !references.Add(reference))
                 rowErrors.Add(new(rowNumber, "reference", "VOL_DUPLICATE_REFERENCE", "Reference is repeated in this file", reference));
 
             errors.AddRange(rowErrors);
             if (rowErrors.Count == 0)
                 staged.Add(new(serviceCode, occurredOn, quantity, expectedUom!, VolumeRecordSource.IMPORT, null,
-                    reference.Length == 0 ? null : reference, VolumeRecordStatus.PENDING_RECONCILE, note.Length == 0 ? null : note));
+                    reference.Length == 0 ? null : reference, VolumeRecordStatus.PENDING_RECONCILE, note.Length == 0 ? null : note, customerQty));
         }
 
         var batch = new VolumeImportBatch(Guid.NewGuid(), periodId, fileName, hash, actorId, rows.Count,
@@ -143,13 +154,13 @@ public sealed class VolumeImportService(
                 x.PeriodId == batch.PeriodId && x.Source == VolumeRecordSource.IMPORT && x.Reference == request.Reference, token);
             if (existing is not null)
             {
-                existing.Update(request.ServiceCode, request.OccurredOn, request.Quantity, expectedUom, request.Status, request.Note);
+                existing.Update(request.ServiceCode, request.OccurredOn, request.Quantity, expectedUom, request.Status, request.Note, request.CustomerReportedQuantity);
                 updated++;
             }
             else
             {
                 db.Records.Add(new VolumeRecord(Guid.NewGuid(), batch.PeriodId, request.ServiceCode, request.OccurredOn,
-                    request.Quantity, expectedUom, VolumeRecordSource.IMPORT, batch.Id, request.Reference, request.Status, request.Note));
+                    request.Quantity, expectedUom, VolumeRecordSource.IMPORT, batch.Id, request.Reference, request.Status, request.Note, request.CustomerReportedQuantity));
                 inserted++;
             }
         }
@@ -290,6 +301,7 @@ public sealed class VolumeImportService(
         "servicecode" or "service" => "serviceCode",
         "occurredon" or "date" => "occurredOn",
         "quantity" or "qty" => "quantity",
+        "customerreportedquantity" or "customerquantity" or "customerqty" or "khachhangbao" => "customerReportedQuantity",
         "uom" or "unit" => "uom",
         "reference" or "ref" => "reference",
         "note" or "description" => "note",

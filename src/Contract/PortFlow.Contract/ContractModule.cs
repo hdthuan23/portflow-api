@@ -43,6 +43,7 @@ public static class ContractModule
         s.AddScoped<ContractSignerResolver>();
         s.AddScoped<IContractSigningSessions, ESignContractSessions>();
         s.AddScoped<ISignableDocumentHandler, ContractSigningHandler>();
+        s.AddScoped<ISignableDocumentHandler, AddendumSigningHandler>();
         s.AddScoped<ContractViewService>();
         s.AddScoped<ContractDocumentService>();
         s.AddSingleton<PdfDocumentWriter>();

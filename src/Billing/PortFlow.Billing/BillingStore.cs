@@ -88,6 +88,12 @@ public sealed class BillingStore(DbSession session)
             : null;
     }
 
+    public async Task<string?> UserNameAsync(Guid? userId, CancellationToken ct) =>
+        userId is null
+            ? null
+            : await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<string?>(
+                Command("SELECT full_name FROM identity.app_user WHERE id=@userId", new { userId }, ct));
+
     public async Task<bool> CorrectionPendingAsync(Guid id, CancellationToken ct) =>
         await PendingCorrectionAsync(id, ct) is not null;
 

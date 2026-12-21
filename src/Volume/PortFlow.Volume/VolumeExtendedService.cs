@@ -5,11 +5,11 @@ using PortFlow.Shared.Security;
 
 namespace PortFlow.Volume;
 
-public sealed record RecordListQuery(string? ServiceCode, VolumeRecordStatus? Status, DateOnly? From, DateOnly? To, int Page = 1, int Size = 50);
+public sealed record RecordListQuery(string? ServiceCode, VolumeRecordStatus? Status, DateOnly? From, DateOnly? To, bool OnlyDiscrepancies = false, int Page = 1, int Size = 50);
 public sealed record RecordPage(IReadOnlyList<RecordResponse> Items, int Page, int Size, int Total);
 public sealed record ConfirmRecordsRequest(IReadOnlyList<Guid>? RecordIds = null, bool All = false);
 public sealed record ConfirmRecordsResult(int Confirmed);
-public sealed record UpdateRecordRequest(string ServiceCode, DateOnly OccurredOn, decimal Quantity, string Uom, string? Note, long Version);
+public sealed record UpdateRecordRequest(string ServiceCode, DateOnly OccurredOn, decimal Quantity, string Uom, string? Note, long Version, decimal? CustomerReportedQuantity = null);
 public sealed record ServiceDailyTotal(string ServiceCode, string Uom, decimal Total, IReadOnlyList<DailyQuantity> Daily);
 public sealed record DailyQuantity(string ServiceCode, DateOnly Date, decimal Quantity, string Uom);
 public sealed record ServiceTotal(string ServiceCode, string Uom, decimal Quantity);
@@ -43,6 +43,7 @@ public sealed class VolumeExtendedService(
         if (query.Status is not null) records = records.Where(x => x.Status == query.Status);
         if (query.From is not null) records = records.Where(x => x.OccurredOn >= query.From);
         if (query.To is not null) records = records.Where(x => x.OccurredOn <= query.To);
+        if (query.OnlyDiscrepancies) records = records.Where(x => x.CustomerReportedQuantity != null && x.Quantity != x.CustomerReportedQuantity);
 
         var total = await records.CountAsync(ct);
         var rows = await records.OrderBy(x => x.OccurredOn).ThenBy(x => x.Id)
@@ -61,13 +62,15 @@ public sealed class VolumeExtendedService(
             var pending = db.Records.Where(x => x.PeriodId == periodId && x.Status == VolumeRecordStatus.PENDING_RECONCILE);
             var rows = request.All ? await pending.ToListAsync(token) : await pending.Where(x => ids.Contains(x.Id)).ToListAsync(token);
             if (!request.All && rows.Count != ids.Length) throw VolumeErrors.Invalid("One or more records are not pending reconciliation");
-            foreach (var row in rows) row.Confirm();
+            var user = users.Current();
+            var now = DateTimeOffset.UtcNow;
+            foreach (var row in rows) row.Confirm(user.Id, user.FullName, now);
             if (rows.Count > 0)
             {
                 await db.SaveChangesAsync(token);
-                var user = users.Current();
                 await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "VOLUME_PERIOD", periodId,
-                    "VOLUME_PERIOD", periodId, "RECORDS_CONFIRMED", Payload: new { recordIds = rows.Select(x => x.Id), count = rows.Count }), token);
+                    "VOLUME_PERIOD", periodId, "RECORDS_CONFIRMED", Note: $"Ký xác nhận đối soát {rows.Count} dòng bởi {user.FullName}",
+                    Payload: new { recordIds = rows.Select(x => x.Id), count = rows.Count, confirmedBy = user.FullName }), token);
             }
             return new ConfirmRecordsResult(rows.Count);
         }, ct);
@@ -85,8 +88,8 @@ public sealed class VolumeExtendedService(
             if (!string.Equals(expectedUom, request.Uom, StringComparison.OrdinalIgnoreCase))
                 throw VolumeErrors.Exception(VolumeErrors.UomMismatch);
 
-            var before = new { record.ServiceCode, record.OccurredOn, record.Quantity, record.Uom, record.Status, record.Note };
-            record.Update(request.ServiceCode, request.OccurredOn, request.Quantity, expectedUom, record.Status, request.Note);
+            var before = new { record.ServiceCode, record.OccurredOn, record.Quantity, record.CustomerReportedQuantity, record.Uom, record.Status, record.Note };
+            record.Update(request.ServiceCode, request.OccurredOn, request.Quantity, expectedUom, record.Status, request.Note, request.CustomerReportedQuantity);
             db.Entry(record).Property(x => x.Version).OriginalValue = request.Version;
             try { await db.SaveChangesAsync(token); }
             catch (DbUpdateConcurrencyException) { throw VolumeErrors.Exception(VolumeErrors.VersionConflict); }
@@ -94,7 +97,7 @@ public sealed class VolumeExtendedService(
             var user = users.Current();
             await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "VOLUME_RECORD", record.Id,
                 "VOLUME_PERIOD", periodId, "RECORD_UPDATED", Before: before,
-                After: new { record.ServiceCode, record.OccurredOn, record.Quantity, record.Uom, record.Status, record.Note }), token);
+                After: new { record.ServiceCode, record.OccurredOn, record.Quantity, record.CustomerReportedQuantity, record.Uom, record.Status, record.Note }), token);
             return Map(record);
         }, ct);
 
@@ -198,6 +201,10 @@ public sealed class VolumeExtendedService(
         await db.Periods.FromSqlInterpolated($"SELECT * FROM volume.volume_period WHERE id = {periodId} FOR UPDATE")
             .SingleOrDefaultAsync(ct) ?? throw VolumeErrors.Exception(VolumeErrors.PeriodNotFound);
 
-    private static RecordResponse Map(VolumeRecord record) => new(record.Id, record.ServiceCode, record.OccurredOn,
-        record.Quantity, record.Uom, record.Source, record.Reference, record.Status, record.Note, record.Version);
+    private static RecordResponse Map(VolumeRecord record) => new(
+        record.Id, record.ServiceCode, record.OccurredOn, record.Quantity, record.Uom, record.Source,
+        record.Reference, record.Status, record.Note, record.Version,
+        record.CustomerReportedQuantity,
+        record.CustomerReportedQuantity.HasValue ? record.Quantity - record.CustomerReportedQuantity.Value : null,
+        record.ConfirmedBy, record.ConfirmedByName, record.ConfirmedAt);
 }

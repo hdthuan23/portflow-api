@@ -1,5 +1,9 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using ContractHistory = PortFlow.Contract.Api.IContractQuery;
 using NodaTime;
+using PortFlow.Shared.Documents;
 using PortFlow.Shared.Domain;
 using PortFlow.Shared.Time;
 using Microsoft.EntityFrameworkCore;
@@ -11,7 +15,7 @@ using Npgsql;
 namespace PortFlow.Volume;
 
 public sealed record CreatePeriodRequest(Guid ContractId, Guid CustomerId, DateOnly PeriodFrom, DateOnly PeriodTo);
-public sealed record RecordRequest(string ServiceCode, DateOnly OccurredOn, decimal Quantity, string Uom, VolumeRecordSource Source = VolumeRecordSource.MANUAL, Guid? ImportBatchId = null, string? Reference = null, VolumeRecordStatus Status = VolumeRecordStatus.CONFIRMED, string? Note = null);
+public sealed record RecordRequest(string ServiceCode, DateOnly OccurredOn, decimal Quantity, string Uom, VolumeRecordSource Source = VolumeRecordSource.MANUAL, Guid? ImportBatchId = null, string? Reference = null, VolumeRecordStatus Status = VolumeRecordStatus.CONFIRMED, string? Note = null, decimal? CustomerReportedQuantity = null);
 public sealed record PeriodResponse(
     Guid Id,
     Guid ContractId,
@@ -27,8 +31,29 @@ public sealed record PeriodResponse(
     int ReopenCount = 0,
     string? LastReopenReason = null,
     long Version = 0,
-    int PendingCount = 0);
-public sealed record RecordResponse(Guid Id, string ServiceCode, DateOnly OccurredOn, decimal Quantity, string Uom, VolumeRecordSource Source, string? Reference, VolumeRecordStatus Status, string? Note, long Version = 0);
+    int PendingCount = 0,
+    string? LockedByName = null,
+    Guid? SignedBy = null,
+    string? SignedByName = null,
+    DateTimeOffset? SignedAt = null,
+    string? SignatureHash = null,
+    int DiscrepancyCount = 0);
+public sealed record RecordResponse(
+    Guid Id,
+    string ServiceCode,
+    DateOnly OccurredOn,
+    decimal Quantity,
+    string Uom,
+    VolumeRecordSource Source,
+    string? Reference,
+    VolumeRecordStatus Status,
+    string? Note,
+    long Version = 0,
+    decimal? CustomerReportedQuantity = null,
+    decimal? Discrepancy = null,
+    Guid? ConfirmedBy = null,
+    string? ConfirmedByName = null,
+    DateTimeOffset? ConfirmedAt = null);
 public sealed record HoldResponse(Guid PeriodId, Guid SheetId, int LockSeq, DateTimeOffset AcquiredAt, DateTimeOffset? ReleasedAt);
 public sealed record PeriodListItem(Guid Id, Guid ContractId, Guid CustomerId, DateOnly PeriodFrom, DateOnly PeriodTo, PeriodStatus Status, int LockSeq, string ContractNumber, string CustomerName);
 public sealed record PeriodContractMetadata(string ContractNumber, string CustomerName);
@@ -120,15 +145,21 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
             if (expectedUom is null) throw VolumeErrors.Exception(VolumeErrors.UnknownService);
             if (!string.Equals(expectedUom, r.Uom, StringComparison.OrdinalIgnoreCase))
                 throw VolumeErrors.Exception(VolumeErrors.UomMismatch);
+            var currentUser = users.Current();
             var existing = r.Reference is null ? null : await db.Records.SingleOrDefaultAsync(x => x.PeriodId == periodId && x.Source == r.Source && x.Reference == r.Reference, token);
             if (existing is not null)
             {
-                existing.Update(r.ServiceCode, r.OccurredOn, r.Quantity, expectedUom, r.Status, r.Note);
+                existing.Update(r.ServiceCode, r.OccurredOn, r.Quantity, expectedUom, r.Status, r.Note, r.CustomerReportedQuantity);
+                if (r.Status == VolumeRecordStatus.CONFIRMED)
+                    existing.Confirm(currentUser.Id, currentUser.FullName, DateTimeOffset.UtcNow);
                 updated++;
                 continue;
             }
 
-            db.Records.Add(new VolumeRecord(Guid.NewGuid(), periodId, r.ServiceCode, r.OccurredOn, r.Quantity, expectedUom, r.Source, r.ImportBatchId, r.Reference, r.Status, r.Note)); inserted++;
+            var confirmedBy = r.Status == VolumeRecordStatus.CONFIRMED ? currentUser.Id : (Guid?)null;
+            var confirmedByName = r.Status == VolumeRecordStatus.CONFIRMED ? currentUser.FullName : null;
+            var confirmedAt = r.Status == VolumeRecordStatus.CONFIRMED ? DateTimeOffset.UtcNow : (DateTimeOffset?)null;
+            db.Records.Add(new VolumeRecord(Guid.NewGuid(), periodId, r.ServiceCode, r.OccurredOn, r.Quantity, expectedUom, r.Source, r.ImportBatchId, r.Reference, r.Status, r.Note, r.CustomerReportedQuantity, confirmedBy, confirmedByName, confirmedAt)); inserted++;
         }
 
         await db.SaveChangesAsync(token);
@@ -150,17 +181,91 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
         if (!eligible.HasActiveDates)
             throw VolumeErrors.Exception(VolumeErrors.ContractNotBillable, "Kỳ không giao với đoạn hiệu lực thực tế của hợp đồng.");
         var records = await db.Records.Where(x => x.PeriodId == id)
-            .Select(x => new { x.OccurredOn, x.ServiceCode }).ToListAsync(token);
+            .OrderBy(x => x.OccurredOn).ThenBy(x => x.ServiceCode)
+            .ToListAsync(token);
         foreach (var record in records)
             eligible.Require(record.OccurredOn, record.ServiceCode);
         var from = p.Status.ToString();
-        p.Lock(actor, DateTimeOffset.UtcNow, await db.Records.AnyAsync(x => x.PeriodId == id && x.Status == VolumeRecordStatus.PENDING_RECONCILE, token));
-        db.LockHistory.Add(new PeriodLockHistory(id, "LOCK", p.LockSeq, actor, null, null));
-        await db.SaveChangesAsync(token);
         var user = users.Current();
-        await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "VOLUME_PERIOD", id, "VOLUME_PERIOD", id, "PERIOD_LOCKED", from, p.Status.ToString(), "Khóa kỳ"), token);
+        var now = DateTimeOffset.UtcNow;
+        var sigHash = ComputePeriodSignatureHash(p, records, user.Id, now);
+        p.Lock(actor, now, records.Any(x => x.Status == VolumeRecordStatus.PENDING_RECONCILE), user.FullName, sigHash);
+        db.LockHistory.Add(new PeriodLockHistory(id, "LOCK", p.LockSeq, actor, $"Ký xác nhận khóa kỳ bởi {user.FullName}", null));
+        await db.SaveChangesAsync(token);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "VOLUME_PERIOD", id, "VOLUME_PERIOD", id, "PERIOD_LOCKED", from, p.Status.ToString(), $"Khóa kỳ & ký xác nhận (SHA-256: {sigHash[..12]}…)", Payload: new { signatureHash = sigHash, signer = user.FullName }), token);
         return Map(p)!;
     }, ct);
+
+    public Task<PeriodResponse> SignAsync(Guid id, string? note, CancellationToken ct) => tx.ExecuteAsync(async token =>
+    {
+        var p = await db.Periods
+            .FromSqlInterpolated($"SELECT * FROM volume.volume_period WHERE id = {id} FOR UPDATE")
+            .Include(x => x.Records)
+            .Include(x => x.Holds)
+            .SingleOrDefaultAsync(token) ?? throw VolumeErrors.Exception(VolumeErrors.PeriodNotFound);
+        var user = users.Current();
+        var now = DateTimeOffset.UtcNow;
+        var ordered = p.Records.OrderBy(x => x.OccurredOn).ThenBy(x => x.ServiceCode).ToList();
+        var sigHash = ComputePeriodSignatureHash(p, ordered, user.Id, now);
+        p.RecordSignature(user.Id, user.FullName, now, sigHash);
+        db.LockHistory.Add(new PeriodLockHistory(id, "SIGN", p.LockSeq, user.Id, string.IsNullOrWhiteSpace(note) ? $"Ký xác nhận số liệu sản lượng bởi {user.FullName}" : note.Trim(), null));
+        await db.SaveChangesAsync(token);
+        await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "VOLUME_PERIOD", id, "VOLUME_PERIOD", id, "PERIOD_SIGNED",
+            FromStatus: p.Status.ToString(), ToStatus: p.Status.ToString(),
+            Note: string.IsNullOrWhiteSpace(note) ? $"Ký xác nhận sản lượng (SHA-256: {sigHash[..12]}…)" : note.Trim(),
+            Payload: new { signatureHash = sigHash, signer = user.FullName }), token);
+        return Map(p)!;
+    }, ct);
+
+    public async Task<(byte[] Content, string FileName)> RenderPdfAsync(Guid id, CancellationToken ct)
+    {
+        var p = await db.Periods.AsNoTracking()
+            .Include(x => x.Records)
+            .SingleOrDefaultAsync(x => x.Id == id, ct) ?? throw VolumeErrors.Exception(VolumeErrors.PeriodNotFound);
+        var meta = (await contracts.GetPeriodMetadataAsync([p.ContractId], ct)).GetValueOrDefault(p.ContractId);
+        var contractNumber = meta?.ContractNumber ?? p.ContractId.ToString();
+        var customerName = meta?.CustomerName ?? p.CustomerId.ToString();
+        var statusText = p.Status switch { PeriodStatus.LOCKED => "Đã khóa & ký xác nhận", PeriodStatus.REOPENED => "Đã mở lại", _ => "Đang mở (dự thảo)" };
+        var vi = CultureInfo.GetCultureInfo("vi-VN");
+        var rows = p.Records.OrderBy(r => r.OccurredOn).ThenBy(r => r.ServiceCode).Select(r =>
+        {
+            var diff = r.CustomerReportedQuantity.HasValue ? r.Quantity - r.CustomerReportedQuantity.Value : (decimal?)null;
+            var hasDiff = diff.HasValue && diff.Value != 0m;
+            var diffText = diff is null ? "—" : (diff.Value == 0m ? "Khớp" : $"{(diff.Value > 0 ? "+" : "")}{diff.Value.ToString("0.###", vi)}");
+            return (
+                Date: r.OccurredOn.ToString("dd/MM/yyyy"),
+                ServiceCode: r.ServiceCode,
+                PortQty: r.Quantity.ToString("0.###", vi),
+                CustomerQty: r.CustomerReportedQuantity?.ToString("0.###", vi) ?? "—",
+                Diff: diffText,
+                Uom: r.Uom,
+                ConfirmedBy: r.ConfirmedByName ?? (r.Status == VolumeRecordStatus.CONFIRMED ? "Đã xác nhận" : "Chờ đối soát"),
+                HasDiff: hasDiff
+            );
+        }).ToList();
+        var signedAtText = p.SignedAt?.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm:ss");
+        var bytes = PdfDocuments.RenderVolumeStatement(
+            contractNumber,
+            customerName,
+            $"{p.PeriodFrom:dd/MM/yyyy} – {p.PeriodTo:dd/MM/yyyy}",
+            statusText,
+            p.SignedByName ?? p.LockedByName,
+            signedAtText,
+            p.SignatureHash,
+            p.SignedAt is not null,
+            rows);
+        return (bytes, $"BienBanSanLuong_{contractNumber}_{p.PeriodFrom:yyyyMMdd}.pdf");
+    }
+
+    private static string ComputePeriodSignatureHash(VolumePeriod p, IReadOnlyList<VolumeRecord> records, Guid actorId, DateTimeOffset now)
+    {
+        var sb = new StringBuilder();
+        sb.Append(p.Id).Append('|').Append(p.ContractId).Append('|').Append(p.PeriodFrom).Append('|').Append(p.PeriodTo)
+          .Append('|').Append(p.LockSeq).Append('|').Append(actorId).Append('|').Append(now.ToUnixTimeSeconds());
+        foreach (var r in records)
+            sb.Append(';').Append(r.Id).Append(':').Append(r.ServiceCode).Append(':').Append(r.Quantity).Append(':').Append(r.CustomerReportedQuantity);
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString())));
+    }
 
     public Task<PeriodResponse> ReopenAsync(Guid id, Guid actor, string reason, CancellationToken ct) => tx.ExecuteAsync(async token =>
     {
@@ -208,10 +313,16 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
 
     private static PeriodResponse? Map(VolumePeriod? p) => p is null ? null : new(
         p.Id, p.ContractId, p.CustomerId, p.PeriodFrom, p.PeriodTo, p.Status, p.LockSeq,
-        p.Records.Select(r => new RecordResponse(r.Id, r.ServiceCode, r.OccurredOn, r.Quantity, r.Uom, r.Source, r.Reference, r.Status, r.Note, r.Version)).ToList(),
+        p.Records.Select(r => new RecordResponse(
+            r.Id, r.ServiceCode, r.OccurredOn, r.Quantity, r.Uom, r.Source, r.Reference, r.Status, r.Note, r.Version,
+            r.CustomerReportedQuantity,
+            r.CustomerReportedQuantity.HasValue ? r.Quantity - r.CustomerReportedQuantity.Value : null,
+            r.ConfirmedBy, r.ConfirmedByName, r.ConfirmedAt)).ToList(),
         p.Holds.Select(h => new HoldResponse(h.PeriodId, h.SheetId, h.LockSeq, h.AcquiredAt, h.ReleasedAt)).ToList(),
         p.LockedAt, p.LockedBy, p.ReopenCount, p.LastReopenReason, p.Version ?? 0,
-        p.Records.Count(x => x.Status == VolumeRecordStatus.PENDING_RECONCILE));
+        p.Records.Count(x => x.Status == VolumeRecordStatus.PENDING_RECONCILE),
+        p.LockedByName, p.SignedBy, p.SignedByName, p.SignedAt, p.SignatureHash,
+        p.Records.Count(x => x.CustomerReportedQuantity.HasValue && x.Quantity != x.CustomerReportedQuantity.Value));
 
     private sealed class StringTupleComparer : IEqualityComparer<(VolumeRecordSource Source, string? Reference)>
     {

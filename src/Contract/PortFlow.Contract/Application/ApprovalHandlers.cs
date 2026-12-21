@@ -5,13 +5,15 @@ using PortFlow.Contract.Domain;
 using PortFlow.Contract.Infrastructure;
 using PortFlow.Customer.Api;
 using PortFlow.Shared.Attachment;
+using PortFlow.Shared.Audit;
 using PortFlow.Shared.Events;
+using PortFlow.Shared.Security;
 using PortFlow.Shared.Time;
 using PortFlow.Workflow.Api;
 
 namespace PortFlow.Contract.Application;
 
-public sealed class ContractApprovalHandler(ContractDbContext db, ContractAccess access, ICustomerQuery customers, IAttachmentService attachments, DomainEventPublisher events, EventMetadataFactory metadata, IBusinessClock clock, ContractDocumentService documents, ContractTimeline timeline) : IApprovableDocumentHandler
+public sealed class ContractApprovalHandler(ContractDbContext db, ContractAccess access, ICustomerQuery customers, IAttachmentService attachments, DomainEventPublisher events, EventMetadataFactory metadata, IBusinessClock clock, ContractDocumentService documents, ContractTimeline timeline, IAuditAppender audit) : IApprovableDocumentHandler
 {
     public string DocumentType => "CONTRACT";
 
@@ -36,9 +38,18 @@ public sealed class ContractApprovalHandler(ContractDbContext db, ContractAccess
             ContractSubmissionPolicy.Validate(ContractSubmissionPolicy.Read(config.GetRawText()), (await attachments.ListAsync(DocumentType, id, ct)).Count, ContractSubmissionPolicy.Fields(c));
         }
         c.MarkApproved(outcome.RequiresESign, now);
+        // Dọn các tệp nháp bị trùng/ghi đè cũ hơn trên server trước khi khóa cứng bản chính an toàn
+        var cleanedDraftFiles = await attachments.CleanupSupersededDraftsAsync(DocumentType, id, ct);
         await documents.FreezeContractAsync(c, now, ct);
         db.Terms.Add(ContractTerms.SnapshotOf(c, c.EffectiveFrom, null, now));
         await attachments.LockAllAsync(DocumentType, id, ct);
+        if (cleanedDraftFiles > 0)
+        {
+            await audit.AppendAsync(new(AuditKind.BUSINESS, SystemUser.SystemId, "Hệ thống PortFlow",
+                DocumentType, id, DocumentType, id, "DRAFT_FILES_CLEANED",
+                Note: $"Đã dọn {cleanedDraftFiles} tệp nháp thừa trên máy chủ; khóa cứng bản chính revision {c.Revision} kèm SHA-256.",
+                Payload: new { cleanedDraftFiles, c.Revision }), ct);
+        }
         await events.PublishAsync(new ContractApproved(metadata.Create(), id, c.Number, outcome.RequiresESign), ct);
         if (c.CanActivate(clock.Today()))
         {
@@ -92,15 +103,16 @@ public sealed class AddendumApprovalHandler(AddendumRules rules, ContractDbConte
         var now = clock.Now();
         await rules.ValidateAsync(parent, a.Id, a.Changes, a.EffectiveFrom, clock.Today(), true, ct);
         var submitted = ContractSubmissionPolicy.Read(a.SubmitConfigSnapshot);
-        if (submitted.RequiresESign || outcome.RequiresESign) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_INVALID_STATE, "Addendum signing is unsupported");
+        var requiresESign = submitted.RequiresESign || outcome.RequiresESign;
         ContractSubmissionPolicy.Validate(submitted, (await attachments.ListAsync(DocumentType, id, ct)).Count, ContractSubmissionPolicy.Fields(a));
-        a.MarkApproved(now);
+        a.MarkApproved(now, requiresESign);
+        // Dọn tệp nháp thừa trước khi khóa bản chính
+        await attachments.CleanupSupersededDraftsAsync(DocumentType, id, ct);
         // Preserve the parent values used for the original before an immediately due addendum mutates them.
         var c = await access.ContractAsync(null, a.ContractId, ct);
         await documents.FreezeAddendumAsync(a, c, now, ct);
         await attachments.LockAllAsync(DocumentType, id, ct);
         await events.PublishAsync(new AddendumApproved(metadata.Create(), id, a.ContractId, a.Number, a.Type.ToString()), ct);
-        // V1 does not support addendum signing; the rule above rejects such configuration.
         if (a.IsDue(clock.Today()))
             await applier.ApplyAsync(a, await access.ContractForUpdateAsync(null, a.ContractId, ct), clock.Today(), now, ct);
         await db.SaveChangesAsync(ct);

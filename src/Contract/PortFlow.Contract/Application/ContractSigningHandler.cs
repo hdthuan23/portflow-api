@@ -1,10 +1,12 @@
 using System.Net.Mail;
 using Microsoft.Extensions.DependencyInjection;
 using PortFlow.Contract.Domain;
+using PortFlow.Contract.Infrastructure;
 using PortFlow.ESign.Api;
 using PortFlow.Identity.Api;
 using PortFlow.Shared.Domain;
 using PortFlow.Shared.Security;
+using PortFlow.Shared.Time;
 
 namespace PortFlow.Contract.Application;
 
@@ -83,5 +85,70 @@ internal sealed class ESignContractSessions(IServiceProvider services) : IContra
             _ => throw new DomainException(ContractErrorCode.CTR_INVALID_STATE, "Unrecognized F08 signing status")
         };
         return new(session.Id, phase, session.FileSha256, session.SignedFileSha256, session.SignedFileId, session.SignedAt);
+    }
+}
+
+internal sealed class AddendumSigningHandler(
+    ContractDbContext db,
+    ContractAccess access,
+    AddendumApplier applier,
+    ContractSignerResolver signers,
+    IBusinessClock clock) : ISignableDocumentHandler
+{
+    public string DocumentType => "ADDENDUM";
+
+    public async Task<SignableDocument> LoadForSigningAsync(Guid id, CancellationToken ct)
+    {
+        var a = await access.AddendumForUpdateAsync(null, id, ct);
+        var c = await access.ContractAsync(null, a.ContractId, ct);
+        var people = a.Status == AddendumStatus.APPROVED && a.RequiresESign && a.SigningState != SigningState.IN_PROGRESS
+            ? await signers.ResolveAsync(ct)
+            : [];
+        return new(DocumentType, a.Id, a.Status.ToString(), a.RequiresESign, c.OwnerDepartmentId, people);
+    }
+
+    public async Task CheckReadAsync(Guid id, ICurrentUser actor, CancellationToken ct)
+    {
+        if (!actor.IsSystem && !actor.Permissions.Contains(Permission.CONTRACT_READ))
+            throw new DomainException(SysErrorCode.SYS_FORBIDDEN, Permission.CONTRACT_READ + " is required");
+        await access.AddendumAsync(actor.IsSystem ? null : actor, id, ct);
+    }
+
+    public async Task CheckSendAsync(Guid id, ICurrentUser actor, CancellationToken ct)
+    {
+        if (!actor.IsSystem && !actor.Permissions.Contains(Permission.ADDENDUM_SUBMIT))
+            throw new DomainException(SysErrorCode.SYS_FORBIDDEN, Permission.ADDENDUM_SUBMIT + " is required");
+        await access.AddendumAsync(actor.IsSystem ? null : actor, id, ct);
+    }
+
+    public async Task OnSigningStartedAsync(Guid id, Guid sessionId, CancellationToken ct)
+    {
+        var a = await access.AddendumForUpdateAsync(null, id, ct);
+        a.BeginSigning(clock.Now());
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task OnSignedAsync(Guid id, Guid sessionId, Guid fileId, string sha256, CancellationToken ct)
+    {
+        var a = await access.AddendumForUpdateAsync(null, id, ct);
+        if (a.Status == AddendumStatus.CANCELLED) return;
+        var now = clock.Now();
+        a.MarkSigned(now);
+        if (a.IsDue(clock.Today()))
+        {
+            var c = await access.ContractForUpdateAsync(null, a.ContractId, ct);
+            await applier.ApplyAsync(a, c, clock.Today(), now, ct);
+        }
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task OnSigningFailedAsync(Guid id, Guid sessionId, string reason, CancellationToken ct)
+    {
+        var a = await access.AddendumForUpdateAsync(null, id, ct);
+        if (a.Status == AddendumStatus.APPROVED && a.SigningState != SigningState.SIGNED)
+        {
+            a.FailSigning(clock.Now());
+            await db.SaveChangesAsync(ct);
+        }
     }
 }

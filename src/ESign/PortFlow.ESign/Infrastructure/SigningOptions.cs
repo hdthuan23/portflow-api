@@ -3,7 +3,8 @@ namespace PortFlow.ESign.Infrastructure;
 public sealed class SigningOptions
 {
     public string Provider { get; set; } = "simulator";
-    public string[] DocumentTypes { get; set; } = ["CONTRACT", "PAYMENT_SHEET"];
+    public bool RequireOtp { get; set; } = false;
+    public string[] DocumentTypes { get; set; } = ["CONTRACT", "ADDENDUM", "PAYMENT_SHEET"];
     public string BaseUrl { get; set; } = "http://localhost:8090";
     public string ApiKey { get; set; } = "";
     public string WebhookSecret { get; set; } = "";

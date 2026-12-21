@@ -132,6 +132,7 @@ public sealed class PdfDocumentWriter : IPdfDocumentWriter
         if (model.Signatures.Count > 0)
         {
             var r = signatures.AddRow();
+            r.KeepWith = 0;
             for (int i = 0; i < model.Signatures.Count; i++)
             {
                 var s = model.Signatures[i];
@@ -139,8 +140,17 @@ public sealed class PdfDocumentWriter : IPdfDocumentWriter
                 p.Format.SpaceBefore = 28;
                 p.Format.Alignment = ParagraphAlignment.Center;
                 p.Format.Font.Bold = true;
-                p = r.Cells[i].AddParagraph("(Ký, ghi rõ họ tên)\n\n\n\n\n" + Blank(s.Name) + "\n" + Blank(s.Position));
-                p.Format.Alignment = ParagraphAlignment.Center;
+                p.Format.Font.Size = 9.5;
+                var isDirectorRight = i == model.Signatures.Count - 1;
+                var hint = isDirectorRight ? "(Ký, ghi rõ họ tên và đóng dấu)" : "(Ký, ghi rõ họ tên)";
+                var pHint = r.Cells[i].AddParagraph(hint);
+                pHint.Format.Alignment = ParagraphAlignment.Center;
+                pHint.Format.Font.Italic = true;
+                pHint.Format.Font.Size = 8;
+                pHint.Format.Font.Color = Colors.Gray;
+                var pName = r.Cells[i].AddParagraph("\n\n\n\n\n" + Blank(s.Name) + "\n" + Blank(s.Position));
+                pName.Format.Alignment = ParagraphAlignment.Center;
+                pName.Format.Font.Size = 9;
             }
         }
 

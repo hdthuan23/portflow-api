@@ -47,6 +47,8 @@ public sealed class ContractDbContext(DbContextOptions<ContractDbContext> option
             e.HasKey(x => x.Id);
             e.Property(x => x.Id).ValueGeneratedNever();
             e.Property(x => x.Status).HasConversion<string>();
+            e.Property(x => x.SigningState).HasConversion<string>();
+            e.Property(x => x.RequiresESign).HasColumnName("requires_esign");
             e.Property(x => x.Type).HasConversion<string>();
             e.Property(x => x.ChangesJson).HasColumnName("changes").HasColumnType("jsonb");
             e.Ignore(x => x.Changes);

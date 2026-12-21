@@ -38,5 +38,13 @@ public sealed class AttachmentController(DefaultAttachmentService attachments, I
         return new DownloadUrlResponse(url, SystemClock.Instance.GetCurrentInstant() + Duration.FromTimeSpan(ttl));
     }
 
+    [HttpDelete("{id:guid}")]
+    [Authorize]
+    public async Task<IActionResult> Delete(Guid id)
+    {
+        await attachments.DeleteAsync(id, HttpContext.RequestAborted);
+        return NoContent();
+    }
+
     public sealed record DownloadUrlResponse(Uri Url, Instant ExpiresAt);
 }

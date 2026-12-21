@@ -1,12 +1,14 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.Extensions.DependencyInjection;
 using NodaTime;
 using NodaTime.Text;
 using PortFlow.Contract.Api;
 using PortFlow.Contract.Application;
 using PortFlow.Contract.Domain;
 using PortFlow.Contract.Infrastructure;
+using PortFlow.ESign.Api;
 using PortFlow.Identity.Api;
 using PortFlow.Shared.Attachment;
 using PortFlow.Shared.Domain;
@@ -18,7 +20,7 @@ using PortFlow.Workflow.Api;
 namespace PortFlow.Contract.Web;
 [ApiController]
 [Route("api/v1/contracts")]
-public sealed class ContractController(ContractCommandService commands, ContractViewService views, IUserDirectory users, ICurrentUserProvider current) : ControllerBase
+public sealed class ContractController(ContractCommandService commands, ContractViewService views, IUserDirectory users, ICurrentUserProvider current, IServiceProvider services, ISigningOtpGuard otpGuard) : ControllerBase
 {
     private CancellationToken Ct => HttpContext.RequestAborted;
 
@@ -67,6 +69,15 @@ public sealed class ContractController(ContractCommandService commands, Contract
     {
         var s = await commands.SubmitAsync(current.Current(), id, Ct);
         return StatusCode(202, await SubmitResponse.OfAsync(s.Contract.Id, s.Contract.Status.ToString(), s.Contract.Revision, s.Workflow, users, Ct));
+    }
+
+    [HttpPost("{id:guid}/send-esign"), Idempotent, RequirePermission(Permission.CONTRACT_SUBMIT)]
+    public async Task<ActionResult<ContractResponse>> SendESign(Guid id, [FromHeader(Name = ISigningOtpGuard.HeaderName)] string? otpChallenge)
+    {
+        await otpGuard.RequireVerifiedAsync(ISigningOtpGuard.ParseHeader(otpChallenge), "CONTRACT", id, Ct);
+        var signing = services.GetRequiredService<ISigningService>();
+        await signing.RequestAsync("CONTRACT", id, current.Current(), Ct);
+        return Ok(await Detail(id));
     }
 
     [HttpPost("{id:guid}/cancel"), Idempotent, RequirePermission(Permission.CONTRACT_CANCEL)]

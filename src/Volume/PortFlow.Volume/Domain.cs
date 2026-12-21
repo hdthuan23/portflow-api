@@ -25,17 +25,36 @@ public sealed class VolumePeriod : AggregateRoot<Guid>
     public int LockSeq { get; private set; }
     public DateTimeOffset? LockedAt { get; private set; }
     public Guid? LockedBy { get; private set; }
+    public string? LockedByName { get; private set; }
+    public Guid? SignedBy { get; private set; }
+    public string? SignedByName { get; private set; }
+    public DateTimeOffset? SignedAt { get; private set; }
+    public string? SignatureHash { get; private set; }
     public int ReopenCount { get; private set; }
     public string? LastReopenReason { get; private set; }
     public Guid? CreatedBy { get; private set; }
     public ICollection<VolumeRecord> Records { get; private set; } = new List<VolumeRecord>();
     public ICollection<BillingHold> Holds { get; private set; } = new List<BillingHold>();
     public bool CanEdit => Status is PeriodStatus.OPEN or PeriodStatus.REOPENED;
-    public void Lock(Guid actor, DateTimeOffset now, bool hasPending)
+    public void Lock(Guid actor, DateTimeOffset now, bool hasPending, string? actorName = null, string? signatureHash = null)
     {
         if (!CanEdit) throw VolumeErrors.Exception(VolumeErrors.InvalidTransition, "Cannot lock a period that is not OPEN or REOPENED");
         if (hasPending) throw VolumeErrors.Exception(VolumeErrors.PendingRecords);
-        Status = PeriodStatus.LOCKED; LockSeq++; LockedAt = now; LockedBy = actor;
+        Status = PeriodStatus.LOCKED; LockSeq++; LockedAt = now; LockedBy = actor; LockedByName = actorName;
+        if (!string.IsNullOrWhiteSpace(actorName) && !string.IsNullOrWhiteSpace(signatureHash))
+        {
+            SignedBy = actor;
+            SignedByName = actorName;
+            SignedAt = now;
+            SignatureHash = signatureHash;
+        }
+    }
+    public void RecordSignature(Guid actor, string actorName, DateTimeOffset now, string signatureHash)
+    {
+        SignedBy = actor;
+        SignedByName = actorName;
+        SignedAt = now;
+        SignatureHash = signatureHash;
     }
     public void Reopen(Guid actor, string reason, bool hasHold)
     {
@@ -53,36 +72,58 @@ public sealed class VolumeRecord
 {
     private VolumeRecord() { }
     public VolumeRecord(Guid id, Guid periodId, string serviceCode, DateOnly occurredOn, decimal quantity,
-        string uom, VolumeRecordSource source, Guid? importBatchId, string? reference, VolumeRecordStatus status, string? note)
+        string uom, VolumeRecordSource source, Guid? importBatchId, string? reference, VolumeRecordStatus status, string? note,
+        decimal? customerReportedQuantity = null, Guid? confirmedBy = null, string? confirmedByName = null, DateTimeOffset? confirmedAt = null)
     {
         if (quantity <= 0 || decimal.Round(quantity, 3) != quantity) throw VolumeErrors.Invalid("Quantity must be positive with at most 3 decimal places");
+        if (customerReportedQuantity is < 0 || (customerReportedQuantity is { } crq && decimal.Round(crq, 3) != crq))
+            throw VolumeErrors.Invalid("Customer reported quantity must be non-negative with at most 3 decimal places");
         if (string.IsNullOrWhiteSpace(serviceCode)) throw VolumeErrors.Invalid("Service code is required");
         if (string.IsNullOrWhiteSpace(uom)) throw VolumeErrors.Invalid("UOM is required");
         Id = id; PeriodId = periodId; ServiceCode = serviceCode; OccurredOn = occurredOn; Quantity = quantity;
+        CustomerReportedQuantity = customerReportedQuantity;
         Uom = uom; Source = source; ImportBatchId = importBatchId; Reference = reference; Status = status; Note = note;
+        ConfirmedBy = confirmedBy; ConfirmedByName = confirmedByName; ConfirmedAt = confirmedAt;
     }
     public Guid Id { get; private set; }
     public Guid PeriodId { get; private set; }
     public string ServiceCode { get; private set; } = "";
     public DateOnly OccurredOn { get; private set; }
     public decimal Quantity { get; private set; }
+    public decimal? CustomerReportedQuantity { get; private set; }
     public string Uom { get; private set; } = "";
     public VolumeRecordSource Source { get; private set; }
     public Guid? ImportBatchId { get; private set; }
     public string? Reference { get; private set; }
     public VolumeRecordStatus Status { get; private set; }
     public string? Note { get; private set; }
+    public Guid? ConfirmedBy { get; private set; }
+    public string? ConfirmedByName { get; private set; }
+    public DateTimeOffset? ConfirmedAt { get; private set; }
     [AuditIgnore]
     public long Version { get; private set; }
-    public void Confirm() => Status = VolumeRecordStatus.CONFIRMED;
-    public void Update(string serviceCode, DateOnly occurredOn, decimal quantity, string uom, VolumeRecordStatus status, string? note)
+    public void Confirm(Guid? actorId = null, string? actorName = null, DateTimeOffset? at = null)
+    {
+        Status = VolumeRecordStatus.CONFIRMED;
+        if (actorId is not null)
+        {
+            ConfirmedBy = actorId;
+            ConfirmedByName = actorName;
+            ConfirmedAt = at ?? DateTimeOffset.UtcNow;
+        }
+    }
+    public void Update(string serviceCode, DateOnly occurredOn, decimal quantity, string uom, VolumeRecordStatus status, string? note,
+        decimal? customerReportedQuantity = null)
     {
         if (quantity <= 0 || decimal.Round(quantity, 3) != quantity) throw VolumeErrors.Invalid("Quantity must be positive with at most 3 decimal places");
+        if (customerReportedQuantity is < 0 || (customerReportedQuantity is { } crq && decimal.Round(crq, 3) != crq))
+            throw VolumeErrors.Invalid("Customer reported quantity must be non-negative with at most 3 decimal places");
         if (string.IsNullOrWhiteSpace(serviceCode)) throw VolumeErrors.Invalid("Service code is required");
         if (string.IsNullOrWhiteSpace(uom)) throw VolumeErrors.Invalid("UOM is required");
         ServiceCode = serviceCode;
         OccurredOn = occurredOn;
         Quantity = quantity;
+        CustomerReportedQuantity = customerReportedQuantity;
         Uom = uom;
         Status = status;
         Note = note;

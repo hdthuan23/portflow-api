@@ -37,6 +37,8 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
         {
             ContractNumber = contract?.Number,
             CustomerName = await store.CustomerNameAsync(sheet.CustomerId, ct),
+            CreatedByName = await store.UserNameAsync(sheet.CreatedBy, ct),
+            ReconciledByName = await store.UserNameAsync(sheet.ReconciledBy, ct),
             PendingCorrection = await store.PendingCorrectionAsync(sheet.Id, ct)
         };
     }

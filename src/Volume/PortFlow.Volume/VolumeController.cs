@@ -7,7 +7,7 @@ using PortFlow.Shared.Security;
 namespace PortFlow.Volume;
 
 [ApiController, Route("api/v1/volume-periods")]
-public sealed class VolumeController(VolumeService service, VolumeExtendedService extended, VolumeImportService imports, IContractQuery contracts, ICurrentUserProvider users) : ControllerBase
+public sealed class VolumeController(VolumeService service, VolumeExtendedService extended, VolumeImportService imports, IContractQuery contracts, ICurrentUserProvider users, ISigningOtpGuard otpGuard) : ControllerBase
 {
     [HttpGet("contracts"), RequirePermission(Permission.VOLUME_READ)]
     public Task<IReadOnlyList<ContractOption>> Contracts() => contracts.ListActiveOptionsAsync(HttpContext.RequestAborted);
@@ -43,8 +43,23 @@ public sealed class VolumeController(VolumeService service, VolumeExtendedServic
     [HttpDelete("{id:guid}/records/{recordId:guid}"), RequirePermission(Permission.VOLUME_RECORD), Idempotent]
     public async Task<IActionResult> DeleteRecord(Guid id, Guid recordId) { await extended.DeleteRecordAsync(id, recordId, HttpContext.RequestAborted); return NoContent(); }
     [HttpPost("{id:guid}/lock"), RequirePermission(Permission.VOLUME_LOCK), Idempotent]
-    public async Task<ActionResult<PeriodResponse>> Lock(Guid id) =>
-        Ok(await service.LockAsync(id, users.Current().Id, HttpContext.RequestAborted));
+    public async Task<ActionResult<PeriodResponse>> Lock(Guid id, [FromHeader(Name = ISigningOtpGuard.HeaderName)] string? otpChallenge)
+    {
+        await otpGuard.RequireVerifiedAsync(ISigningOtpGuard.ParseHeader(otpChallenge), "VOLUME_PERIOD", id, HttpContext.RequestAborted);
+        return Ok(await service.LockAsync(id, users.Current().Id, HttpContext.RequestAborted));
+    }
+    [HttpPost("{id:guid}/sign"), RequirePermission(Permission.VOLUME_LOCK), Idempotent]
+    public async Task<ActionResult<PeriodResponse>> Sign(Guid id, [FromBody] SignPeriodRequest? request = null, [FromHeader(Name = ISigningOtpGuard.HeaderName)] string? otpChallenge = null)
+    {
+        await otpGuard.RequireVerifiedAsync(ISigningOtpGuard.ParseHeader(otpChallenge), "VOLUME_PERIOD", id, HttpContext.RequestAborted);
+        return Ok(await service.SignAsync(id, request?.Note, HttpContext.RequestAborted));
+    }
+    [HttpGet("{id:guid}/pdf"), RequirePermission(Permission.VOLUME_READ)]
+    public async Task<IActionResult> Pdf(Guid id)
+    {
+        var (content, fileName) = await service.RenderPdfAsync(id, HttpContext.RequestAborted);
+        return File(content, "application/pdf", fileName);
+    }
     [HttpPost("{id:guid}/reopen"), RequirePermission(Permission.VOLUME_REOPEN_PERIOD), Idempotent]
     public async Task<ActionResult<PeriodResponse>> Reopen(Guid id, [FromBody] ReopenRequest request) =>
         Ok(await service.ReopenAsync(id, users.Current().Id, request.Reason, HttpContext.RequestAborted));
@@ -61,6 +76,7 @@ public sealed class VolumeController(VolumeService service, VolumeExtendedServic
     [HttpDelete("{id:guid}/holds/{sheetId:guid}"), RequirePermission(Permission.PAYMENT_SHEET_SUBMIT), Idempotent]
     public async Task<IActionResult> ReleaseHold(Guid id, Guid sheetId) { await service.ReleaseHoldAsync(id, sheetId, HttpContext.RequestAborted); return NoContent(); }
     public sealed record ReopenRequest(string Reason);
+    public sealed record SignPeriodRequest(string? Note = null);
     public sealed record HoldRequest(Guid SheetId, int ExpectedLockSeq);
 }
 

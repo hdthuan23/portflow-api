@@ -15,6 +15,8 @@ public sealed class Addendum : AggregateRoot<Guid>
     public AddendumChanges Changes => AddendumChangesJson.Read(ChangesJson);
     public AddendumStatus Status { get; private set; }
     public int Revision { get; private set; }
+    public bool RequiresESign { get; private set; }
+    public SigningState SigningState { get; private set; } = SigningState.NOT_REQUIRED;
     public Guid? SubmitterId { get; private set; }
     public Instant? AppliedAt { get; private set; }
     public string? SubmitConfigSnapshot { get; private set; }
@@ -71,10 +73,33 @@ public sealed class Addendum : AggregateRoot<Guid>
         UpdatedAt = now;
     }
 
-    internal void MarkApproved(Instant now)
+    internal void MarkApproved(Instant now, bool requiresESign = false)
     {
         Require(Status is AddendumStatus.SUBMITTED or AddendumStatus.UNDER_REVIEW, "approve");
         Status = AddendumStatus.APPROVED;
+        RequiresESign = requiresESign;
+        SigningState = requiresESign ? SigningState.PENDING : SigningState.NOT_REQUIRED;
+        UpdatedAt = now;
+    }
+
+    internal void BeginSigning(Instant now)
+    {
+        Require(Status == AddendumStatus.APPROVED && RequiresESign && SigningState != SigningState.SIGNED, "begin signing");
+        SigningState = SigningState.IN_PROGRESS;
+        UpdatedAt = now;
+    }
+
+    internal void MarkSigned(Instant now)
+    {
+        Require(Status == AddendumStatus.APPROVED && RequiresESign, "mark signed");
+        SigningState = SigningState.SIGNED;
+        UpdatedAt = now;
+    }
+
+    internal void FailSigning(Instant now)
+    {
+        Require(Status == AddendumStatus.APPROVED && RequiresESign && SigningState != SigningState.SIGNED, "fail signing");
+        SigningState = SigningState.FAILED;
         UpdatedAt = now;
     }
 
@@ -92,7 +117,7 @@ public sealed class Addendum : AggregateRoot<Guid>
         UpdatedAt = now;
     }
 
-    public bool IsDue(LocalDate today) => Status == AddendumStatus.APPROVED && EffectiveFrom <= today;
+    public bool IsDue(LocalDate today) => Status == AddendumStatus.APPROVED && (!RequiresESign || SigningState == SigningState.SIGNED) && EffectiveFrom <= today;
     public void MarkApplied(Instant now)
     {
         Require(Status == AddendumStatus.APPROVED, "apply");

@@ -181,9 +181,37 @@ public sealed class BillingDocumentRenderer(BillingStore store) : IDocumentRende
             if (emphasis) { row.Shading.Color = navy; row.Format.Font.Color = MigraDoc.DocumentObjectModel.Colors.White; row.Format.Font.Bold = true; row.Format.Font.Size = 12; }
         }
         Total("Thành tiền trước thuế", sheet.Subtotal); Total("Thuế", sheet.TaxTotal); Total("TỔNG THANH TOÁN", sheet.GrandTotal, true);
+
+        // Khung chữ ký 3 cột chuẩn văn thư: Trái = Khách hàng | Giữa = Phòng Kế toán | Phải = Ban Giám đốc
+        var sigGap = section.AddParagraph(); sigGap.Format.SpaceBefore = 18;
+        var sigTable = section.AddTable();
+        sigTable.Borders.Visible = false;
+        for (var i = 0; i < 3; i++) sigTable.AddColumn(MigraDoc.DocumentObjectModel.Unit.FromCentimeter(6.0));
+        var sigRow = sigTable.AddRow();
+        var reconciledName = await store.UserNameAsync(sheet.ReconciledBy, ct)
+            ?? await store.UserNameAsync(sheet.CreatedBy, ct);
+        var cols = new (string Heading, string Hint, string Name, string Role)[]
+        {
+            ("ĐẠI DIỆN KHÁCH HÀNG", "(Ký, xác nhận đối chiếu)", customerName ?? "Đại diện Khách hàng", "Bên sử dụng dịch vụ"),
+            ("PHÒNG KẾ TOÁN", "(Ký, lập & đối soát)", reconciledName ?? "Kế toán lập bảng", sheet.ReconciledBy is not null ? "Đã ký xác nhận đối soát" : "Chịu trách nhiệm số liệu"),
+            ("BAN GIÁM ĐỐC", "(Ký duyệt & đóng dấu)", "Nguyễn Văn Cảng", "Tổng Giám đốc"),
+        };
+        for (var i = 0; i < 3; i++)
+        {
+            var pHead = sigRow.Cells[i].AddParagraph(cols[i].Heading);
+            pHead.Format.Alignment = MigraDoc.DocumentObjectModel.ParagraphAlignment.Center;
+            pHead.Format.Font.Bold = true; pHead.Format.Font.Size = 9; pHead.Format.Font.Color = navy;
+            var pHint = sigRow.Cells[i].AddParagraph(cols[i].Hint);
+            pHint.Format.Alignment = MigraDoc.DocumentObjectModel.ParagraphAlignment.Center;
+            pHint.Format.Font.Italic = true; pHint.Format.Font.Size = 7.5; pHint.Format.Font.Color = MigraDoc.DocumentObjectModel.Colors.Gray;
+            var pName = sigRow.Cells[i].AddParagraph("\n\n\n\n" + cols[i].Name + "\n" + cols[i].Role);
+            pName.Format.Alignment = MigraDoc.DocumentObjectModel.ParagraphAlignment.Center;
+            pName.Format.Font.Size = 8.5;
+        }
+
         var note = section.AddParagraph(draft
             ? "Bản xem trước phục vụ đối chiếu và trình duyệt; không thay thế chứng từ đã ký hoặc phát hành."
-            : "Số liệu được chụp tại thời điểm tính phí. Tệp đã ký được lưu riêng trong phiên ký điện tử.");
+            : "Số liệu được chụp tại thời điểm tính phí. Tệp đã ký số được đóng dấu và lưu riêng trong phiên ký điện tử.");
         note.Format.SpaceBefore = 14; note.Format.Font.Size = 8; note.Format.Font.Color = MigraDoc.DocumentObjectModel.Colors.Gray;
         var footer = section.Footers.Primary.AddParagraph("PORTFLOW  •  " + sheet.Number + "                                      Trang ");
         footer.AddPageField(); footer.AddText(" / "); footer.AddNumPagesField();

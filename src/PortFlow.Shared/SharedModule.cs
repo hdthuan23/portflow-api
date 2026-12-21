@@ -47,6 +47,7 @@ public static class SharedModule
 
         services.AddSingleton<IBusinessClock, SystemBusinessClock>();
         services.TryAddSingleton<ICurrentUserProvider, SystemCurrentUserProvider>();
+        services.TryAddScoped<ISigningOtpGuard, NoOpSigningOtpGuard>();
         services.AddSingleton<EventMetadataFactory>();
         services.AddSingleton<PortFlowMetrics>();
 
