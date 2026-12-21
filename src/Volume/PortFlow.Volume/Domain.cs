@@ -6,6 +6,7 @@ namespace PortFlow.Volume;
 public enum PeriodStatus { OPEN, LOCKED, REOPENED }
 public enum VolumeRecordStatus { PENDING_RECONCILE, CONFIRMED }
 public enum VolumeRecordSource { MANUAL, IMPORT, API }
+public enum VolumeRecordKind { REQUEST, ACTUAL }
 
 [Audited("VOLUME_PERIOD")]
 public sealed class VolumePeriod : AggregateRoot<Guid>
@@ -73,6 +74,8 @@ public sealed class VolumeRecord
     private VolumeRecord() { }
     public VolumeRecord(Guid id, Guid periodId, string serviceCode, DateOnly occurredOn, decimal quantity,
         string uom, VolumeRecordSource source, Guid? importBatchId, string? reference, VolumeRecordStatus status, string? note,
+        VolumeRecordKind recordKind = VolumeRecordKind.ACTUAL, Guid? parentRecordId = null,
+        Guid? createdBy = null, string? createdByName = null,
         decimal? customerReportedQuantity = null, Guid? confirmedBy = null, string? confirmedByName = null, DateTimeOffset? confirmedAt = null)
     {
         if (quantity <= 0 || decimal.Round(quantity, 3) != quantity) throw VolumeErrors.Invalid("Quantity must be positive with at most 3 decimal places");
@@ -80,9 +83,13 @@ public sealed class VolumeRecord
             throw VolumeErrors.Invalid("Customer reported quantity must be non-negative with at most 3 decimal places");
         if (string.IsNullOrWhiteSpace(serviceCode)) throw VolumeErrors.Invalid("Service code is required");
         if (string.IsNullOrWhiteSpace(uom)) throw VolumeErrors.Invalid("UOM is required");
+        if (recordKind == VolumeRecordKind.REQUEST && parentRecordId is not null)
+            throw VolumeErrors.Invalid("Request record cannot link to a parent record");
         Id = id; PeriodId = periodId; ServiceCode = serviceCode; OccurredOn = occurredOn; Quantity = quantity;
         CustomerReportedQuantity = customerReportedQuantity;
         Uom = uom; Source = source; ImportBatchId = importBatchId; Reference = reference; Status = status; Note = note;
+        RecordKind = recordKind; ParentRecordId = parentRecordId;
+        CreatedBy = createdBy; CreatedByName = createdByName; CreatedAt = DateTimeOffset.UtcNow;
         ConfirmedBy = confirmedBy; ConfirmedByName = confirmedByName; ConfirmedAt = confirmedAt;
     }
     public Guid Id { get; private set; }
@@ -97,20 +104,37 @@ public sealed class VolumeRecord
     public string? Reference { get; private set; }
     public VolumeRecordStatus Status { get; private set; }
     public string? Note { get; private set; }
+    public VolumeRecordKind RecordKind { get; private set; } = VolumeRecordKind.ACTUAL;
+    public Guid? ParentRecordId { get; private set; }
+    public Guid? CreatedBy { get; private set; }
+    public string? CreatedByName { get; private set; }
+    public DateTimeOffset CreatedAt { get; private set; } = DateTimeOffset.UtcNow;
+    public Guid? ReconciledBy { get; private set; }
+    public string? ReconciledByName { get; private set; }
+    public DateTimeOffset? ReconciledAt { get; private set; }
+    public string? ReconcileNote { get; private set; }
     public Guid? ConfirmedBy { get; private set; }
     public string? ConfirmedByName { get; private set; }
     public DateTimeOffset? ConfirmedAt { get; private set; }
     [AuditIgnore]
     public long Version { get; private set; }
-    public void Confirm(Guid? actorId = null, string? actorName = null, DateTimeOffset? at = null)
+    public void Confirm(Guid? actor = null, string? actorName = null, string? reconcileNote = null)
     {
         Status = VolumeRecordStatus.CONFIRMED;
-        if (actorId is not null)
+        var now = DateTimeOffset.UtcNow;
+        if (actor is not null)
         {
-            ConfirmedBy = actorId;
-            ConfirmedByName = actorName;
-            ConfirmedAt = at ?? DateTimeOffset.UtcNow;
+            ReconciledBy = actor;
+            ConfirmedBy = actor;
         }
+        if (!string.IsNullOrWhiteSpace(actorName))
+        {
+            ReconciledByName = actorName;
+            ConfirmedByName = actorName;
+        }
+        ReconciledAt = now;
+        ConfirmedAt = now;
+        if (!string.IsNullOrWhiteSpace(reconcileNote)) ReconcileNote = reconcileNote.Trim();
     }
     public void Update(string serviceCode, DateOnly occurredOn, decimal quantity, string uom, VolumeRecordStatus status, string? note,
         decimal? customerReportedQuantity = null)

@@ -40,6 +40,7 @@ public sealed class VolumeDbContext(DbContextOptions<VolumeDbContext> options) :
             e.Property(x => x.ConfirmedAt).HasColumnName("confirmed_at");
             e.Property(x => x.Source).HasConversion<string>();
             e.Property(x => x.Status).HasConversion<string>();
+            e.Property(x => x.RecordKind).HasConversion<string>();
             e.Property(x => x.Version).IsConcurrencyToken();
             e.HasIndex(x => new { x.PeriodId, x.Source, x.Reference }).IsUnique();
         });

@@ -111,7 +111,7 @@ public sealed class VolumeImportService(
             errors.AddRange(rowErrors);
             if (rowErrors.Count == 0)
                 staged.Add(new(serviceCode, occurredOn, quantity, expectedUom!, VolumeRecordSource.IMPORT, null,
-                    reference.Length == 0 ? null : reference, VolumeRecordStatus.PENDING_RECONCILE, note.Length == 0 ? null : note, customerQty));
+                    reference.Length == 0 ? null : reference, VolumeRecordStatus.PENDING_RECONCILE, note.Length == 0 ? null : note, CustomerReportedQuantity: customerQty));
         }
 
         var batch = new VolumeImportBatch(Guid.NewGuid(), periodId, fileName, hash, actorId, rows.Count,
@@ -160,7 +160,8 @@ public sealed class VolumeImportService(
             else
             {
                 db.Records.Add(new VolumeRecord(Guid.NewGuid(), batch.PeriodId, request.ServiceCode, request.OccurredOn,
-                    request.Quantity, expectedUom, VolumeRecordSource.IMPORT, batch.Id, request.Reference, request.Status, request.Note, request.CustomerReportedQuantity));
+                    request.Quantity, expectedUom, VolumeRecordSource.IMPORT, batch.Id, request.Reference, request.Status, request.Note,
+                    customerReportedQuantity: request.CustomerReportedQuantity));
                 inserted++;
             }
         }

@@ -202,7 +202,7 @@ public sealed class BillingStore(DbSession session)
                    p.period_to AS "SegmentTo", sum(r.quantity) AS "Quantity"
             FROM volume.volume_record r
             JOIN volume.volume_period p ON p.id=r.period_id
-            WHERE r.period_id=@periodId AND p.status='LOCKED' AND r.status='CONFIRMED'
+            WHERE r.period_id=@periodId AND p.status='LOCKED' AND r.status='CONFIRMED' AND r.record_kind <> 'REQUEST'
             GROUP BY r.service_code,p.period_from,p.period_to
             ORDER BY r.service_code
             """, new { periodId }, ct))).AsList();
