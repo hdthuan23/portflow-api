@@ -60,12 +60,13 @@ public sealed partial class ContractFlowIT
         var parent = await Active(await Customer());
         var id = await Addendum(parent, "PAYMENT_TERMS", Today, new { paymentDays = 45, method = "BANK_TRANSFER" });
         var timeline = $"/api/v1/audit/timeline?rootType=ADDENDUM&rootId={id}";
-        var visible = await Expect(await Send(SeedUser.SALES01, HttpMethod.Get, timeline), HttpStatusCode.OK);
+        await Expect(await Send(SeedUser.SALES01, HttpMethod.Get, timeline), HttpStatusCode.Forbidden);
+        var visible = await Expect(await Send(SeedUser.SALESMGR, HttpMethod.Get, timeline), HttpStatusCode.OK);
         var entry = Assert.Single(visible.GetProperty("items").EnumerateArray(), item => item.GetProperty("action").GetString() == "ADDENDUM_CREATED");
         var link = $"/api/v1/audit/{entry.GetProperty("id").GetInt64()}";
         await ExecuteAsync("UPDATE contract.contract SET owner_department_id=@department WHERE id=@parent", new { parent, department = SeedUser.DEPT_KT });
-        await Expect(await Send(SeedUser.SALES01, HttpMethod.Get, timeline), HttpStatusCode.NotFound);
-        await Expect(await Send(SeedUser.SALES01, HttpMethod.Get, link), HttpStatusCode.NotFound);
+        await Expect(await Send(SeedUser.SALESMGR, HttpMethod.Get, timeline), HttpStatusCode.NotFound);
+        await Expect(await Send(SeedUser.SALESMGR, HttpMethod.Get, link), HttpStatusCode.NotFound);
         await Expect(await Send(SeedUser.DIRECTOR, HttpMethod.Get, timeline), HttpStatusCode.OK);
     }
     [Fact]
@@ -175,5 +176,71 @@ public sealed partial class ContractFlowIT
         await Expect(await client.SendAsync(Json(HttpMethod.Post, $"/api/v1/addenda/{a}/submit", null, Guid.NewGuid().ToString())), HttpStatusCode.Conflict);
         Assert.Equal(0, await CountAsync("SELECT count(*) FROM workflow.workflow_instance WHERE document_id=@a", new { a }));
         Assert.Equal("DRAFT", await ScalarAsync<string>("SELECT status FROM contract.addendum WHERE id=@a", new { a }));
+    }
+    [Fact]
+    public async Task AddendumWithESignEnabledEntersAwaitingSignatureAfterApproval()
+    {
+        var parent = await Active(await Customer());
+        await ExecuteAsync("UPDATE identity.document_type SET requires_esign=true WHERE code='ADDENDUM'");
+        try
+        {
+            var a = await Addendum(parent, "PAYMENT_TERMS", Today, new { paymentDays = 45, method = "BANK_TRANSFER" });
+            await SubmitAddendum(a);
+            await Approve("ADDENDUM", a, SeedUser.SALESMGR, SeedUser.LEGAL01, SeedUser.DIRECTOR);
+            var detail = await Expect(await Send(SeedUser.SALES01, HttpMethod.Get, $"/api/v1/addenda/{a}"), HttpStatusCode.OK);
+            Assert.Equal("APPROVED", detail.GetProperty("status").GetString());
+            Assert.True(detail.GetProperty("requiresESign").GetBoolean());
+            Assert.Equal("PENDING", detail.GetProperty("signingState").GetString());
+            Assert.Equal(1, await CountAsync("SELECT count(*) FROM contract.approved_document WHERE document_id=@a", new { a }));
+        }
+        finally
+        {
+            await ExecuteAsync("UPDATE identity.document_type SET requires_esign=false WHERE code='ADDENDUM'");
+        }
+    }
+    [Fact]
+    public async Task VolumeSignRejectsPendingAndLockHashUsesIncrementedLockSeq()
+    {
+        var customerId = await Customer();
+        var contractId = await Active(customerId);
+        var from = Iso(Today);
+        var to = Iso(Today.PlusDays(10));
+        var period = await Expect(await Send(SeedUser.OPS01, HttpMethod.Post, "/api/v1/volume-periods",
+            JsonSerializer.Serialize(new { contractId, customerId, periodFrom = from, periodTo = to }), Guid.NewGuid().ToString()), HttpStatusCode.OK);
+        var periodId = period.GetProperty("id").GetGuid();
+
+        await Expect(await Send(SeedUser.OPS01, HttpMethod.Post, $"/api/v1/volume-periods/{periodId}/records:batch",
+            JsonSerializer.Serialize(new[]
+            {
+                new { serviceCode = "STO-CONT-DAY", occurredOn = from, quantity = 12m, uom = "CONT_DAY", source = "MANUAL", status = "PENDING_RECONCILE", reference = "TEST-REF-1" }
+            }), Guid.NewGuid().ToString()), HttpStatusCode.OK);
+
+        // Signing while a record is still PENDING_RECONCILE must fail closed (409 Conflict)
+        await Expect(await Send(SeedUser.OPSLEAD, HttpMethod.Post, $"/api/v1/volume-periods/{periodId}/sign",
+            "{}", Guid.NewGuid().ToString()), HttpStatusCode.Conflict);
+
+        // Confirm pending records, then lock the period
+        await Expect(await Send(SeedUser.OPS01, HttpMethod.Post, $"/api/v1/volume-periods/{periodId}/records:confirm",
+            JsonSerializer.Serialize(new { all = true, note = "Confirmed" }), Guid.NewGuid().ToString()), HttpStatusCode.OK);
+        var locked = await Expect(await Send(SeedUser.OPSLEAD, HttpMethod.Post, $"/api/v1/volume-periods/{periodId}/lock",
+            null, Guid.NewGuid().ToString()), HttpStatusCode.OK);
+
+        var lockSeq = locked.GetProperty("lockSeq").GetInt32();
+        Assert.Equal(1, lockSeq);
+        var signedAt = locked.GetProperty("signedAt").GetDateTimeOffset();
+        var actualHash = locked.GetProperty("signatureHash").GetString();
+        Assert.False(string.IsNullOrWhiteSpace(actualHash));
+
+        // Verify signatureHash was computed AFTER LockSeq incremented to 1
+        var recId = await ScalarAsync<Guid>("SELECT id FROM volume.volume_record WHERE period_id=@periodId", new { periodId });
+        var payload = $"{periodId}|{contractId}|{DateOnly.FromDateTime(Today.ToDateTimeUnspecified())}|{DateOnly.FromDateTime(Today.PlusDays(10).ToDateTimeUnspecified())}|{lockSeq}|{SeedUser.OPSLEAD.Id}|{signedAt.ToUnixTimeSeconds()};{recId}:STO-CONT-DAY:12.000:";
+        var expectedHash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(payload)));
+        Assert.Equal(expectedHash, actualHash);
+
+        // Reopen must clear the previous signature
+        var reopened = await Expect(await Send(SeedUser.OPSLEAD, HttpMethod.Post, $"/api/v1/volume-periods/{periodId}/reopen",
+            JsonSerializer.Serialize(new { reason = "Mở lại kỳ để cập nhật số liệu thực tế" }), Guid.NewGuid().ToString()), HttpStatusCode.OK);
+        Assert.Equal(JsonValueKind.Null, reopened.GetProperty("signatureHash").ValueKind);
+        Assert.Equal(JsonValueKind.Null, reopened.GetProperty("signedBy").ValueKind);
     }
 }

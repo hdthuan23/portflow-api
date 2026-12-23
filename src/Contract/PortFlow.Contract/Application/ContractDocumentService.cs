@@ -162,13 +162,12 @@ public sealed class ContractDocumentService(ContractAccess access, ICustomerQuer
         }
     }
 
-    private IReadOnlyList<Party> Parties(CustomerSummary? c) => [new("BÊN A (Bên cung cấp dịch vụ)", [new("Tên đơn vị", Company("Name", "Công ty Cổ phần Cảng PortFlow")), new("Mã số thuế", Company("TaxCode", "0300000000")), new("Địa chỉ", Company("Address", "Số 1 Đường Cảng, Phường Tân Thuận, TP. Hồ Chí Minh")), new("Người đại diện", Company("Representative", "Nguyễn Văn Cảng")), new("Chức vụ", Company("Position", "Tổng Giám đốc"))]), new("BÊN B (Khách hàng)", c is null ? [new("Tên đơn vị", null)] : [new("Tên đơn vị", c.Name), new("Mã khách hàng", c.Code), new("Mã số thuế", c.TaxCode), new("Địa chỉ", c.Address), new("Người đại diện", c.RepresentativeName), new("Chức vụ", c.RepresentativePosition)])];
-    // Bố cục 3 cột chuẩn văn thư Việt Nam (trái → phải): Khách hàng | Phòng ban thẩm định | Ban Giám đốc (luôn tay phải)
+    private IReadOnlyList<Party> Parties(CustomerSummary? c) => [new("BÊN A (Bên cung cấp dịch vụ)", [new("Tên đơn vị", Company("Name", "Công ty Cổ phần Cảng PortFlow")), new("Mã số thuế", Company("TaxCode", "0300000000")), new("Địa chỉ", Company("Address", "Số 1 Đường Cảng, Phường Tân Thuận, TP. Hồ Chí Minh")), new("Người đại diện", Company("Representative", "Võ Thị Giang")), new("Chức vụ", Company("Position", "Tổng Giám đốc"))]), new("BÊN B (Khách hàng)", c is null ? [new("Tên đơn vị", null)] : [new("Tên đơn vị", c.Name), new("Mã khách hàng", c.Code), new("Mã số thuế", c.TaxCode), new("Địa chỉ", c.Address), new("Người đại diện", c.RepresentativeName), new("Chức vụ", c.RepresentativePosition)])];
+    // Bố cục 2 cột chuẩn hợp đồng thương mại Việt Nam: Trái = Đại diện Khách hàng (Bên B) | Phải = Ban Giám đốc Cảng (Bên A)
     private IReadOnlyList<Signature> Signatures(CustomerSummary? c) =>
     [
-        new("ĐẠI DIỆN KHÁCH HÀNG", c?.RepresentativeName, c?.RepresentativePosition ?? "Đại diện hợp pháp"),
-        new("PHÒNG KINH DOANH", Company("DepartmentRepresentative", "Trưởng phòng Kinh doanh"), "Kiểm tra & Thẩm định"),
-        new("BAN GIÁM ĐỐC", Company("Representative", "Nguyễn Văn Cảng"), Company("Position", "Tổng Giám đốc")),
+        new("ĐẠI DIỆN KHÁCH HÀNG (BÊN B)", c?.RepresentativeName, c?.RepresentativePosition ?? "Đại diện hợp pháp"),
+        new("BAN GIÁM ĐỐC (BÊN A)", null, Company("Position", "Tổng Giám đốc")),
     ];
     private static IReadOnlyList<string> Payment(PaymentTerms p)
     {

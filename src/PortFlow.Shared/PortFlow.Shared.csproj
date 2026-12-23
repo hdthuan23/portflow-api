@@ -4,6 +4,9 @@
     <InternalsVisibleTo Include="PortFlow.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Documents\Fonts\*.ttf" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Cronos" />
     <PackageReference Include="PDFsharp" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" />

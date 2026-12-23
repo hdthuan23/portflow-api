@@ -1,22 +1,42 @@
 # PortFlow API (.NET 10)
 
-Bản .NET của `../portflow` (Spring Boot 4.1), map 1:1 theo module Spring Modulith. Đã port **F00 – Foundation**,
-**F01 – Identity & AuthZ**, **F03 – Workflow** và **F04 – Contract & Addendum**; các module còn lại mới có khung project hoặc read adapter phục vụ F04.
+> **Cập nhật:** 24/12/2026
 
-Chi tiết phạm vi map F04, điểm nối và những hành vi Java được giữ nguyên: [docs/F04-MAPPING.md](docs/F04-MAPPING.md).
+Backend **.NET 10** theo kiến trúc **Modular Monolith** (map từ thiết kế Spring Modulith gốc, tách rõ ranh giới `PortFlow.<Module>.Api` và `PortFlow.<Module>` được kiểm chứng bằng `ArchitectureTests`). Toàn bộ các phân hệ nghiệp vụ **F00 → F11** đã được triển khai và tích hợp End-to-End:
 
-`db/` chứa **toàn bộ** migration Flyway của bản Java (kể cả bảng của module chưa port) để schema giống hệt và
-không vướng `outOfOrder=false` khi port dần các module sau.
+| Mã | Module (.NET) | Phạm vi đã triển khai |
+|---|---|---|
+| **F00** | `PortFlow.Shared` | Outbox/RabbitMQ, Idempotency, ShedLock (`JobLockProvider`), Attachment MinIO, `PdfDocuments` (PDFsharp/MigraDoc + font Unicode + mộc đỏ/tích xanh) |
+| **F01** | `PortFlow.Identity` | Keycloak OIDC JWT, 9 vai trò lõi + 10 user mẫu, tách quyền SoD (`AUTH_SOD_VIOLATION`), phòng ban, ủy quyền duyệt thay, cấu hình `DocumentType.requiresESign` (§4.10) |
+| **F02** | `PortFlow.Customer` | CRUD Khách hàng, chuẩn hóa & chống trùng MST, tạm ngưng/kích hoạt, lịch sử bất biến, tổng quan 360° liên kết F04/F05/F07 |
+| **F03** | `PortFlow.Workflow` | Quy trình duyệt động nhiều cấp, điều kiện SpEL bỏ qua bước, Yêu cầu sửa (vòng duyệt), Từ chối, Inbox, SLA, OTP guard cho Kế toán trưởng ở bước 1 `PAYMENT_SHEET` |
+| **F04** | `PortFlow.Contract` | Hợp đồng & Phụ lục, `CTR-01..07`, điều khoản hiệu lực theo ngày, phiên bản/diff, ghi chú theo điều khoản trên PDF (`ContractReviewNoteController`), ký điện tử cho cả HĐ & Phụ lục |
+| **F05** | `PortFlow.Pricing` | Danh mục dịch vụ & ĐVT chuẩn, Bảng giá ưu tiên 4 tầng (`PRC-01..06`), chống trùng ngày GiST (`PRC-03`), khóa `used_in_billing` (`PRC-05`), bỏ qua bước Giám đốc với v1 |
+| **F06** | `PortFlow.Volume` | Sản lượng 2 bước liên kết (`REQUEST` `#YC-xx` ↔ `ACTUAL`) + `Độc lập` (Import CSV), đối chiếu chênh lệch, `Khóa & Ký xác nhận` OTP tích xanh (`OPERATIONS_LEAD`), Mở lại kỳ xóa chữ ký cũ, Billing Hold |
+| **F07** | `PortFlow.Billing` | Lập bảng thanh toán từ kỳ đã khóa (`PAY-01..07`), snapshot giá/thuế, Ghi nhận sai lệch & Tính lại, Đối soát, 2 cấp duyệt ký (Kế toán trưởng OTP tích xanh → Giám đốc mộc tròn đỏ), Phát hành & Bảng điều chỉnh CREDIT/DEBIT |
+| **F08** | `PortFlow.ESign` + `PortFlow.ESign.Simulator` | Máy trạng thái phiên ký độc lập (`QĐ-01`) cho `CONTRACT`, `ADDENDUM`, `PAYMENT_SHEET`, SMS OTP (`/api/v1/signing-otp/*`, hộp thư `/sms-inbox`), webhook HMAC, hàng đợi xử lý phiên lỗi |
+| **F09** | `PortFlow.Notification` | Consumer RabbitMQ cho Workflow/ESign/Contract/Pricing/Billing/SLA, đẩy realtime WebSocket/SignalR |
+| **F10** | `PortFlow.Audit` | Audit 2 lớp (`BUSINESS`/`TECHNICAL`), phân cấp đọc theo vai trò & phòng ban, append-only & kiểm tra toàn vẹn chuỗi băm SHA-256 |
+| **F11** | `PortFlow.Shared` + module jobs | Job định kỳ dùng chung `shared.shedlock` (hiệu lực/hết hạn/nhắc hạn HĐ & Bảng giá, quét SLA quá hạn, đồng bộ Keycloak, worker E-Sign) |
 
-## Chạy
+`db/migration/` chứa toàn bộ migration Flyway (bao gồm các migration mới nhất tháng 12/2026 cho sản lượng 2 bước, phân quyền Audit, SMS OTP và ký xác nhận khóa kỳ).
 
-```bash
-docker compose --profile auth up -d                           # hạ tầng + Keycloak :8180 + migrate (kèm seed dev)
-dotnet run --project src/PortFlow.Host --launch-profile dev   # api + worker trong một tiến trình
+## Chạy cục bộ (End-to-End)
+
+```powershell
+# 1. Hạ tầng Docker (PostgreSQL :5433, Keycloak :8180, RabbitMQ :5672/15672, MinIO :9000/9001 + Flyway migrate)
+docker compose --profile auth up -d
+
+# 2. Chạy PortFlow API Host (API + Worker + SignalR tại cổng :8080)
+dotnet run --project src/PortFlow.Host --launch-profile dev
+
+# 3. Chạy E-Sign Simulator (cổng :8090, độ trễ ký mô phỏng 10 giây)
+dotnet run --project src/PortFlow.ESign.Simulator --launch-profile dev
+
+# Kiểm thử
 dotnet test --filter "Category!=Integration"                  # unit + kiến trúc
 dotnet test --filter "Category=Integration&Category!=Keycloak" # cần Docker (Testcontainers + Flyway, JWT ký giả)
-dotnet test --filter "Category=Keycloak"                      # Keycloak thật (chậm)
-docker compose --profile auth --profile app up -d --build     # api :8080 + worker :8081 từ Dockerfile
+dotnet test --filter "Category=Keycloak"                      # Keycloak thật
 ```
 
 Compose dùng cùng image/cổng với compose bản Java nên không chạy song song hai bộ. Lấy token dev:
@@ -99,26 +119,22 @@ xem `infra/keycloak/README.md` (user mẫu `sales01`…`admin`, gồm `ops01` v�
 - API module là async (`Task<...>`) và trả `null` thay cho `Optional`.
 - `GET /api/v1/users/lookup` thiếu `role` → 400 `SYS_BAD_REQUEST` như Java; lỗi model binding khác → 422.
 - Endpoint F00 đã có phân quyền như Java: outbox cần `System.Admin`, đính kèm cần đăng nhập, `/actuator/prometheus` cần đăng nhập.
-- Contract và Addendum đã đăng ký `IApprovableDocumentHandler`, dùng workflow thật. Pricing/Billing chưa có handler;
-  kích hoạt định nghĩa cho loại hồ sơ chưa có handler vẫn báo lỗi V7.
-- **Chỉ dev (không có bên Java):** `Portflow:Workflow:Demo:Enabled=true` (bật sẵn trong `compose.yaml` qua
-  `WORKFLOW_DEMO_ENABLED`, và profile `dev`) đăng ký loại hồ sơ `DEMO` + `POST /api/v1/dev/workflow-demo` để thử luồng
-  duyệt F03 trên UI. Tắt mặc định; khi tắt endpoint trả 404. Bỏ đi khi đã port module hồ sơ thật.
+- Tất cả 4 loại hồ sơ nghiệp vụ (`CONTRACT`, `ADDENDUM`, `PRICE_LIST`, `PAYMENT_SHEET`) đã đăng ký đầy đủ `IApprovableDocumentHandler` và dùng workflow thật.
+- Ba loại hồ sơ pháp nhân (`CONTRACT`, `ADDENDUM`, `PAYMENT_SHEET`) đã tích hợp đầy đủ `ISignableDocumentHandler` + `IDocumentRenderer` với `PortFlow.ESign` và `PortFlow.ESign.Simulator`.
+- **Chỉ dev:** `Portflow:Workflow:Demo:Enabled` (tắt mặc định trên môi trường chuẩn) hỗ trợ endpoint demo workflow; `Portflow:ESign:Provider=simulator` mở `GET /api/v1/signing-otp/simulator-inbox` phục vụ hộp thư OTP `/sms-inbox`.
 
-## Map Java → .NET (contract & addendum, F04)
+## Tài liệu & Kiểm thử theo phân hệ
 
-- `src/Contract/PortFlow.Contract.Api`: query/lifecycle/catalog ports, DTO và event payload theo bản Java.
-- `src/Contract/PortFlow.Contract`: domain, EF Core trên schema Flyway hiện hữu, API, workflow callbacks, phiên bản/diff,
-  điều khoản theo ngày, attachment policies, customer overview, PDF và lifecycle job.
-- Customer dùng module F02 thật (CRUD/history/query); F04 tích hợp qua public API. Catalog adapter giữ nguyên phạm vi đọc F05. Xem [báo cáo tích hợp](docs/F02-F04-INTEGRATION-RESULT.md).
-- PDF dùng PDFsharp/MigraDoc với font DejaVu đóng gói sẵn; nội dung/chức năng tương đương, layout/bytes khác OpenPDF.
-- E-Sign service, Notification, kho Audit, Pricing consumer vẫn thuộc module khác. Các vấn đề nghiệp vụ của Java
-  chưa được sửa trong lần map này; xem tài liệu F04 mapping.
+- **Sơ đồ tuần tự hệ thống:** [docs/sequence_diagram.md](docs/sequence_diagram.md) và bản HTML tương tác [docs/sequence_diagram.html](docs/sequence_diagram.html).
+- **Bộ tài liệu đặc tả đầy đủ 11 phân hệ (F01 → F11, bao gồm E-Sign & SMS OTP):** được duy trì thống nhất tại một nguồn duy nhất trong thư mục `docs/` của repo `portflow-web`.
 
-Kiểm thử F04:
+Kiểm thử theo phân hệ:
 
-```bash
-dotnet test --filter 'FullyQualifiedName~PortFlow.Tests.Contract'   # có integration test, cần Docker
+```powershell
+dotnet test --filter 'FullyQualifiedName~PortFlow.Tests.Contract'
+dotnet test --filter 'FullyQualifiedName~PortFlow.Tests.Billing'
+dotnet test --filter 'FullyQualifiedName~PortFlow.Tests.Volume'
+dotnet test --filter 'FullyQualifiedName~PortFlow.Tests.ESign'
 ```
 
 Nếu Testcontainers không tự nhận Docker Desktop trên macOS, đặt `DOCKER_HOST` tới socket Docker đang dùng

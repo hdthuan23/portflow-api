@@ -111,6 +111,23 @@ public sealed class AddendumCommandService(ContractDbContext db, ITransactionRun
         return await db.Addenda.Where(a => a.ContractId == id).OrderBy(a => a.Seq).ToListAsync(ct);
     }
 
+    public async Task<IReadOnlyList<Addendum>> ListAccessibleAsync(ICurrentUser actor, string? q, int size, CancellationToken ct = default)
+    {
+        var dept = await access.DepartmentFilterAsync(actor, ct);
+        var query = from a in db.Addenda.AsNoTracking()
+                    join c in db.Contracts.AsNoTracking() on a.ContractId equals c.Id
+                    where dept == null || c.OwnerDepartmentId == dept
+                    select a;
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var pattern = $"%{q.Trim()}%";
+            query = query.Where(a => EF.Functions.ILike(a.Number, pattern));
+        }
+        return await query.OrderByDescending(a => a.UpdatedAt)
+            .Take(Math.Clamp(size, 1, 100))
+            .ToListAsync(ct);
+    }
+
     public Task<Addendum> GetAsync(ICurrentUser actor, Guid id, CancellationToken ct = default) => access.AddendumAsync(actor, id, ct);
     public async Task<(IReadOnlyList<string> Actions, AddendumSubmitBlock? SubmitBlock)> ActionsAsync(
         Addendum a, ICurrentUser user, int attachmentCount, CancellationToken ct)

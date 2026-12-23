@@ -66,6 +66,7 @@ public sealed class VolumeExtendedService(
             foreach (var row in rows) row.Confirm(user.Id, user.FullName, request.Note);
             if (rows.Count > 0)
             {
+                period.ClearSignature();
                 var parentIds = rows.Where(r => r.ParentRecordId is not null).Select(r => r.ParentRecordId!.Value).Distinct().ToArray();
                 var parents = parentIds.Length > 0
                     ? await db.Records.AsNoTracking().Where(x => parentIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, token)
@@ -112,6 +113,7 @@ public sealed class VolumeExtendedService(
 
             var before = new { record.ServiceCode, record.OccurredOn, record.Quantity, record.CustomerReportedQuantity, record.Uom, record.Status, record.Note };
             record.Update(request.ServiceCode, request.OccurredOn, request.Quantity, expectedUom, record.Status, request.Note, request.CustomerReportedQuantity);
+            period.ClearSignature();
             db.Entry(record).Property(x => x.Version).OriginalValue = request.Version;
             try { await db.SaveChangesAsync(token); }
             catch (DbUpdateConcurrencyException) { throw VolumeErrors.Exception(VolumeErrors.VersionConflict); }
@@ -129,8 +131,11 @@ public sealed class VolumeExtendedService(
         if (!period.CanEdit) throw VolumeErrors.Exception(VolumeErrors.PeriodLocked);
         var record = await db.Records.SingleOrDefaultAsync(x => x.Id == recordId && x.PeriodId == periodId, token)
             ?? throw VolumeErrors.Exception(VolumeErrors.RecordNotFound);
+        if (await db.Records.AnyAsync(x => x.PeriodId == periodId && x.ParentRecordId == recordId, token))
+            throw VolumeErrors.Invalid("Cần xóa bản ghi thực tế liên kết trước khi xóa bản ghi yêu cầu.");
         var before = new { record.ServiceCode, record.OccurredOn, record.Quantity, record.Uom, record.Status, record.Reference };
         db.Records.Remove(record);
+        period.ClearSignature();
         await db.SaveChangesAsync(token);
         var user = users.Current();
         await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "VOLUME_RECORD", record.Id,

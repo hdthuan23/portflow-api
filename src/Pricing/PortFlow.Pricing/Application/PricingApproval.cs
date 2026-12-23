@@ -2,6 +2,8 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using NodaTime;
 
+using PortFlow.Contract.Api;
+using PortFlow.Customer.Api;
 using PortFlow.Shared.Audit;
 using PortFlow.Pricing.Api;
 using PortFlow.Pricing.Domain;
@@ -31,7 +33,9 @@ public sealed class PricingApproval(
     PricingOptions options,
     PriceListExpiryRecipients expiryRecipients,
     IEnumerable<DomainEventListenerRegistration> listeners,
-    IAuditAppender audit) : IApprovableDocumentHandler, IPriceListLifecycleApi
+    IAuditAppender audit,
+    ICustomerQuery customers,
+    IContractQuery contracts) : IApprovableDocumentHandler, IPriceListLifecycleApi
 {
     public string DocumentType => "PRICE_LIST";
 
@@ -64,7 +68,19 @@ public sealed class PricingApproval(
             "SELECT coalesce(sum(unit_price), 0) FROM pricing.price_list_line WHERE price_list_id = @id",
             new { id = documentId },
             ct) ?? 0m;
-        return new DocumentSummary(p.Code, p.Name, null, total, p.Currency);
+        string? customerName = null;
+        if (p.Scope == "CUSTOMER" && p.ScopeId is { } customerId)
+        {
+            customerName = (await customers.GetSummaryAsync(customerId, ct))?.Name;
+        }
+        else if (p.Scope == "CONTRACT" && p.ScopeId is { } contractId)
+        {
+            var contract = await contracts.FindAsync(contractId, ct);
+            customerName = contract?.CustomerName;
+            if (string.IsNullOrWhiteSpace(customerName) && contract is not null)
+                customerName = (await customers.GetSummaryAsync(contract.CustomerId, ct))?.Name;
+        }
+        return new DocumentSummary(p.Code, p.Name, customerName, total, p.Currency);
     }
 
     public Task OnApprovedAsync(Guid documentId, ApprovalOutcome outcome, CancellationToken ct) =>

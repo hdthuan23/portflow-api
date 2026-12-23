@@ -35,6 +35,16 @@ public sealed class ContractQueryService(ContractDbContext db, ContractReadRepos
         db.Contracts.AsNoTracking().Where(c => c.Id == id)
             .Select(c => c.SubmitterId ?? (Guid?)c.CreatedBy).SingleOrDefaultAsync(ct);
 
+    public async Task<(Guid? OwnerId, string? Number)> GetAddendumNotificationInfoAsync(Guid addendumId, CancellationToken ct = default)
+    {
+        var row = await (from a in db.Addenda.AsNoTracking()
+                         join c in db.Contracts.AsNoTracking() on a.ContractId equals c.Id
+                         where a.Id == addendumId
+                         select new { OwnerId = a.SubmitterId ?? (Guid?)a.CreatedBy ?? c.SubmitterId ?? (Guid?)c.CreatedBy, a.Number })
+            .SingleOrDefaultAsync(ct);
+        return row is null ? (null, null) : (row.OwnerId, row.Number);
+    }
+
     public async Task<IReadOnlyList<DateRange>> GetEffectivePeriodsAsync(Guid id, DateRange period, CancellationToken ct = default)
     {
         var end = period.ToInclusive ?? throw new ArgumentException("A finite period is required", nameof(period));

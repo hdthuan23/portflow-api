@@ -57,6 +57,13 @@ public sealed class VolumePeriod : AggregateRoot<Guid>
         SignedAt = now;
         SignatureHash = signatureHash;
     }
+    public void ClearSignature()
+    {
+        SignedBy = null;
+        SignedByName = null;
+        SignedAt = null;
+        SignatureHash = null;
+    }
     public void Reopen(Guid actor, string reason, bool hasHold)
     {
         if (Status != PeriodStatus.LOCKED) throw VolumeErrors.Exception(VolumeErrors.InvalidTransition, "Only a LOCKED period can be reopened");
@@ -65,6 +72,7 @@ public sealed class VolumePeriod : AggregateRoot<Guid>
             throw VolumeErrors.Exception(VolumeErrors.ReopenReasonRequired);
         reason = reason.Trim();
         Status = PeriodStatus.REOPENED; ReopenCount++; LastReopenReason = reason;
+        ClearSignature();
     }
 }
 
@@ -144,13 +152,32 @@ public sealed class VolumeRecord
             throw VolumeErrors.Invalid("Customer reported quantity must be non-negative with at most 3 decimal places");
         if (string.IsNullOrWhiteSpace(serviceCode)) throw VolumeErrors.Invalid("Service code is required");
         if (string.IsNullOrWhiteSpace(uom)) throw VolumeErrors.Invalid("UOM is required");
+        var dataChanged = !string.Equals(ServiceCode, serviceCode, StringComparison.Ordinal)
+            || OccurredOn != occurredOn
+            || Quantity != quantity
+            || CustomerReportedQuantity != customerReportedQuantity
+            || !string.Equals(Uom, uom, StringComparison.Ordinal);
         ServiceCode = serviceCode;
         OccurredOn = occurredOn;
         Quantity = quantity;
         CustomerReportedQuantity = customerReportedQuantity;
         Uom = uom;
-        Status = status;
         Note = note;
+        if (dataChanged && status == VolumeRecordStatus.CONFIRMED && Status == VolumeRecordStatus.CONFIRMED)
+        {
+            Status = VolumeRecordStatus.PENDING_RECONCILE;
+            ReconciledBy = null;
+            ReconciledByName = null;
+            ReconciledAt = null;
+            ReconcileNote = null;
+            ConfirmedBy = null;
+            ConfirmedByName = null;
+            ConfirmedAt = null;
+        }
+        else
+        {
+            Status = status;
+        }
     }
 }
 

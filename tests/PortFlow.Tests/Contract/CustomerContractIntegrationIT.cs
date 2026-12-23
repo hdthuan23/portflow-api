@@ -148,7 +148,9 @@ public sealed class CustomerContractIntegrationIT(IntegrationFixture fixture) : 
         upload.Content = multipart;
         await Ok(await As(SeedUser.SALES01).SendAsync(upload), HttpStatusCode.Created);
         var reloaded = await Ok(await As(SeedUser.SALES01).GetAsync($"/api/v1/addenda/{aid}"));
-        Assert.Equal("agreement.pdf", Assert.Single(reloaded.GetProperty("attachments").EnumerateArray()).GetProperty("fileName").GetString());
+        var uploadedFileName = Assert.Single(reloaded.GetProperty("attachments").EnumerateArray()).GetProperty("fileName").GetString();
+        Assert.NotNull(uploadedFileName);
+        Assert.EndsWith("_agreement.pdf", uploadedFileName);
         await Ok(await Post(SeedUser.SALES01, $"/api/v1/addenda/{aid}/submit"), HttpStatusCode.Accepted);
         await Approve(aid);
         Assert.Equal(45, (await Ok(await As(SeedUser.SALES01).GetAsync($"/api/v1/contracts/{id}"))).GetProperty("paymentTerms").GetProperty("paymentDays").GetInt32());

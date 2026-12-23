@@ -475,7 +475,7 @@ public sealed class BillingInputIntegrationTests(BillingIntegrationFixture fixtu
         var id = await ApproveSheet(); var first = await Session(id);
         await ApplySigning(id, "FAILED");
         Assert.Equal("APPROVED", await ScalarAsync<string>("SELECT status FROM billing.payment_sheet WHERE id=@id", new { id }));
-        await Post(SeedUser.ACC01, $"/api/v1/payment-sheets/{id}/send-esign", new { });
+        await Post(SeedUser.DIRECTOR, $"/api/v1/payment-sheets/{id}/send-esign", new { });
         var next = await Session(id); Assert.NotEqual(first.Id, next.Id);
         await using (var scope = Fixture.App.Services.CreateAsyncScope())
             await scope.ServiceProvider.GetRequiredService<BillingService>().SigningCallbackAsync(id, first.Id, "SIGNED", Guid.NewGuid(), "stale", null, default);

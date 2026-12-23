@@ -21,7 +21,7 @@ public sealed class AddendumRules(ContractDbContext db, ServiceCodeChecker codes
         if (reserve)
         {
             var type = await types.GetAsync("ADDENDUM", ct);
-            if (!type.Active || type.RequiresESign) throw new DomainException(AddendumErrorCode.ADD_INVALID_STATE, "Loại hồ sơ phụ lục đang tắt hoặc bật yêu cầu ký không được hỗ trợ.");
+            if (!type.Active) throw new DomainException(AddendumErrorCode.ADD_INVALID_STATE, "Loại hồ sơ phụ lục hiện đang tạm ngừng hoạt động.");
             if (await db.Addenda.AnyAsync(a => a.ContractId == c.Id && a.Id != id && (a.Status == AddendumStatus.APPROVED || a.Status == AddendumStatus.APPLIED) && a.EffectiveFrom > from, ct))
                 throw new DomainException(AddendumErrorCode.ADD_INVALID_STATE, "Đã có phụ lục được duyệt với ngày hiệu lực muộn hơn. Hãy chọn lại ngày.");
             if (await db.Addenda.AnyAsync(a => a.ContractId == c.Id && a.Id != id && a.Type == changes.Type && a.EffectiveFrom == from && a.Status != AddendumStatus.DRAFT && a.Status != AddendumStatus.REJECTED && a.Status != AddendumStatus.CANCELLED, ct))

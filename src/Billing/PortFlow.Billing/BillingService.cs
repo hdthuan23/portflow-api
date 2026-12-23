@@ -21,8 +21,8 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
     IVolumePeriodGuard holds, ICurrentUserProvider users, IAuditAppender audit,
     IDocumentTypeQuery documentTypes, DomainEventPublisher events, EventMetadataFactory metadata)
 {
-    public Task<PageResponse<SheetRow>> ListAsync(string? status, int page, int size, CancellationToken ct) =>
-        store.ListAsync(status, Math.Max(0, page), Math.Clamp(size, 1, 100), ct);
+    public Task<PageResponse<SheetRow>> ListAsync(string? status, int page, int size, CancellationToken ct, string? q = null) =>
+        store.ListAsync(status, Math.Max(0, page), Math.Clamp(size, 1, 100), ct, q);
 
     public async Task<SheetDetail> DetailAsync(Guid id, CancellationToken ct)
     {

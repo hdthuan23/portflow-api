@@ -178,7 +178,7 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
                 ? VolumeRecordStatus.PENDING_RECONCILE
                 : (parentRecord is not null ? VolumeRecordStatus.PENDING_RECONCILE : r.Status);
 
-            var existing = r.Reference is null ? null : await db.Records.SingleOrDefaultAsync(x => x.PeriodId == periodId && x.Source == r.Source && x.Reference == r.Reference, token);
+            var existing = r.Reference is null ? null : await db.Records.SingleOrDefaultAsync(x => x.PeriodId == periodId && x.Source == r.Source && x.Reference == r.Reference && x.RecordKind == r.RecordKind, token);
             if (existing is not null)
             {
                 existing.Update(r.ServiceCode, r.OccurredOn, r.Quantity, expectedUom, targetStatus, r.Note, r.CustomerReportedQuantity);
@@ -209,9 +209,10 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
             }
         }
 
-        await db.SaveChangesAsync(token);
         if (inserted > 0 || updated > 0)
         {
+            period.ClearSignature();
+            await db.SaveChangesAsync(token);
             foreach (var entry in stepAudits)
                 await audit.AppendAsync(entry, token);
             await audit.AppendAsync(new(AuditKind.BUSINESS, currentUser.Id, currentUser.FullName, "VOLUME_PERIOD", periodId, "VOLUME_PERIOD", periodId, "RECORDS_BATCH_UPSERTED", Payload: new { inserted, updated }), token);
@@ -236,8 +237,9 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
         var from = p.Status.ToString();
         var user = users.Current();
         var now = DateTimeOffset.UtcNow;
+        p.Lock(actor, now, records.Any(x => x.Status == VolumeRecordStatus.PENDING_RECONCILE), user.FullName);
         var sigHash = ComputePeriodSignatureHash(p, records, user.Id, now);
-        p.Lock(actor, now, records.Any(x => x.Status == VolumeRecordStatus.PENDING_RECONCILE), user.FullName, sigHash);
+        p.RecordSignature(actor, user.FullName, now, sigHash);
         db.LockHistory.Add(new PeriodLockHistory(id, "LOCK", p.LockSeq, actor, $"Ký xác nhận khóa kỳ bởi {user.FullName}", null));
         await db.SaveChangesAsync(token);
         await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "VOLUME_PERIOD", id, "VOLUME_PERIOD", id, "PERIOD_LOCKED", from, p.Status.ToString(), $"Khóa kỳ & ký xác nhận (SHA-256: {sigHash[..12]}…)", Payload: new { signatureHash = sigHash, signer = user.FullName }), token);
@@ -251,6 +253,8 @@ public sealed class VolumeService(VolumeDbContext db, ITransactionRunner tx, ISe
             .Include(x => x.Records)
             .Include(x => x.Holds)
             .SingleOrDefaultAsync(token) ?? throw VolumeErrors.Exception(VolumeErrors.PeriodNotFound);
+        if (p.Records.Any(x => x.Status == VolumeRecordStatus.PENDING_RECONCILE))
+            throw VolumeErrors.Exception(VolumeErrors.PendingRecords);
         var user = users.Current();
         var now = DateTimeOffset.UtcNow;
         var ordered = p.Records.OrderBy(x => x.OccurredOn).ThenBy(x => x.ServiceCode).ToList();
@@ -462,7 +466,7 @@ public sealed class ContractQuery(DbSession session, IBusinessClock clock) : ICo
                 SELECT 1 FROM contract.contract_active_period p
                 WHERE p.contract_id = c.id AND @today BETWEEN p.valid_from AND p.valid_to
             )
-            ORDER BY c.number
+            ORDER BY c.created_at DESC, c.number DESC
             """;
         command.Parameters.Add(new NpgsqlParameter("today", clock.Today()));
         await using var reader = await command.ExecuteReaderAsync(ct);

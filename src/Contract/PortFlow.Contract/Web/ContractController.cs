@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.DependencyInjection;
@@ -71,12 +72,15 @@ public sealed class ContractController(ContractCommandService commands, Contract
         return StatusCode(202, await SubmitResponse.OfAsync(s.Contract.Id, s.Contract.Status.ToString(), s.Contract.Revision, s.Workflow, users, Ct));
     }
 
-    [HttpPost("{id:guid}/send-esign"), Idempotent, RequirePermission(Permission.CONTRACT_SUBMIT)]
+    [HttpPost("{id:guid}/send-esign"), Idempotent, Authorize]
     public async Task<ActionResult<ContractResponse>> SendESign(Guid id, [FromHeader(Name = ISigningOtpGuard.HeaderName)] string? otpChallenge)
     {
+        var actor = current.Current();
+        if (!actor.Roles.Contains("DIRECTOR"))
+            throw new DomainException(SysErrorCode.SYS_FORBIDDEN, "Chỉ Ban Giám đốc mới có quyền ký điện tử hợp đồng.");
         await otpGuard.RequireVerifiedAsync(ISigningOtpGuard.ParseHeader(otpChallenge), "CONTRACT", id, Ct);
         var signing = services.GetRequiredService<ISigningService>();
-        await signing.RequestAsync("CONTRACT", id, current.Current(), Ct);
+        await signing.RequestAsync("CONTRACT", id, actor, Ct);
         return Ok(await Detail(id));
     }
 

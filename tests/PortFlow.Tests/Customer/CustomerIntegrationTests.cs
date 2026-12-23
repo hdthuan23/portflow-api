@@ -504,7 +504,10 @@ public sealed class CustomerIntegrationTests(IntegrationFixture fixture) : Custo
             """, new { id });
         Assert.Equal(["CUSTOMER_CREATED", "CUSTOMER_UPDATED", "CUSTOMER_SUSPENDED", "CUSTOMER_REACTIVATED"], actions);
 
-        using var timelineResp = await ClientAs(SeedUser.SALES01).GetAsync($"/api/v1/audit/timeline?rootType=CUSTOMER&rootId={id}");
+        using var forbiddenResp = await ClientAs(SeedUser.SALES01).GetAsync($"/api/v1/audit/timeline?rootType=CUSTOMER&rootId={id}");
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenResp.StatusCode);
+
+        using var timelineResp = await ClientAs(SeedUser.SALESMGR).GetAsync($"/api/v1/audit/timeline?rootType=CUSTOMER&rootId={id}");
         Assert.Equal(HttpStatusCode.OK, timelineResp.StatusCode);
         var timeline = await ReadJsonAsync(timelineResp);
         var timelineActions = timeline.GetProperty("items").EnumerateArray()

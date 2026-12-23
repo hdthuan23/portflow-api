@@ -47,7 +47,8 @@ internal sealed class ContractSigningHandler(ContractAccess access, ContractSign
 
     public async Task CheckSendAsync(Guid id, ICurrentUser actor, CancellationToken ct)
     {
-        Require(actor, Permission.CONTRACT_SUBMIT);
+        if (!actor.IsSystem && !actor.Roles.Contains("DIRECTOR") && !actor.Permissions.Contains(Permission.CONTRACT_SUBMIT))
+            throw new DomainException(SysErrorCode.SYS_FORBIDDEN, "Chỉ Ban Giám đốc mới có quyền ký điện tử hợp đồng.");
         await access.ContractAsync(actor.IsSystem ? null : actor, id, ct);
     }
 
@@ -116,8 +117,8 @@ internal sealed class AddendumSigningHandler(
 
     public async Task CheckSendAsync(Guid id, ICurrentUser actor, CancellationToken ct)
     {
-        if (!actor.IsSystem && !actor.Permissions.Contains(Permission.ADDENDUM_SUBMIT))
-            throw new DomainException(SysErrorCode.SYS_FORBIDDEN, Permission.ADDENDUM_SUBMIT + " is required");
+        if (!actor.IsSystem && !actor.Roles.Contains("DIRECTOR") && !actor.Permissions.Contains(Permission.ADDENDUM_SUBMIT))
+            throw new DomainException(SysErrorCode.SYS_FORBIDDEN, "Chỉ Ban Giám đốc mới có quyền ký điện tử phụ lục hợp đồng.");
         await access.AddendumAsync(actor.IsSystem ? null : actor, id, ct);
     }
 

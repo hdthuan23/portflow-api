@@ -30,7 +30,7 @@ public sealed class VolumeImportService(
 
     public async Task<VolumeImportResponse> ValidateAsync(Guid periodId, IFormFile? file, Guid? actorId, CancellationToken ct)
     {
-        if (file is null || file.Length == 0) throw VolumeErrors.Invalid("A CSV or XLSX file is required");
+        if (file is null || file.Length == 0) throw VolumeErrors.Invalid("Vui lòng chọn tệp CSV hoặc XLSX hợp lệ.");
         if (file.Length > MaxFileBytes) throw VolumeErrors.Exception(VolumeErrors.FileTooLarge);
         var fileName = Path.GetFileName(file.FileName);
         var extension = Path.GetExtension(fileName).ToLowerInvariant();
@@ -43,7 +43,7 @@ public sealed class VolumeImportService(
         var bytes = memory.ToArray();
         var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
         var rows = extension == ".csv" ? ParseCsv(bytes) : ParseXlsx(bytes);
-        if (rows.Count > MaxRows) throw VolumeErrors.Exception(VolumeErrors.BatchTooLarge, $"Import exceeds {MaxRows} rows");
+        if (rows.Count > MaxRows) throw VolumeErrors.Exception(VolumeErrors.BatchTooLarge, $"Tệp nhập vượt quá giới hạn {MaxRows:N0} dòng.");
 
         var period = await db.Periods.AsNoTracking().SingleOrDefaultAsync(x => x.Id == periodId, ct)
             ?? throw VolumeErrors.Exception(VolumeErrors.PeriodNotFound);
@@ -74,39 +74,40 @@ public sealed class VolumeImportService(
             var rowErrors = new List<VolumeImportError>();
 
             if (serviceCode.Length == 0)
-                rowErrors.Add(new(rowNumber, "serviceCode", "VOL_UNKNOWN_SERVICE", "Service code is required"));
+                rowErrors.Add(new(rowNumber, "serviceCode", "VOL_UNKNOWN_SERVICE", "Thiếu mã dịch vụ."));
             var expectedUom = serviceCode.Length == 0 ? null : await catalog.GetUomAsync(serviceCode, ct);
             if (serviceCode.Length > 0 && expectedUom is null)
-                rowErrors.Add(new(rowNumber, "serviceCode", "VOL_UNKNOWN_SERVICE", "Service does not exist or is inactive", serviceCode));
+                rowErrors.Add(new(rowNumber, "serviceCode", "VOL_UNKNOWN_SERVICE", "Mã dịch vụ không tồn tại hoặc đã ngừng hoạt động.", serviceCode));
             else if (expectedUom is not null && !string.Equals(expectedUom, suppliedUom, StringComparison.OrdinalIgnoreCase))
-                rowErrors.Add(new(rowNumber, "uom", "VOL_UOM_MISMATCH", $"Expected UOM {expectedUom}", suppliedUom));
+                rowErrors.Add(new(rowNumber, "uom", "VOL_UOM_MISMATCH", $"Đơn vị tính không khớp (yêu cầu: {expectedUom}).", suppliedUom));
 
             if (!TryDate(rawDate, out var occurredOn))
-                rowErrors.Add(new(rowNumber, "occurredOn", "VOL_DATE_INVALID", "Date must be an ISO date or an Excel date", rawDate));
+                rowErrors.Add(new(rowNumber, "occurredOn", "VOL_DATE_INVALID", "Ngày phát sinh phải đúng định dạng YYYY-MM-DD hoặc ngày Excel.", rawDate));
             else if (occurredOn < period.PeriodFrom || occurredOn > period.PeriodTo)
                 rowErrors.Add(new(rowNumber, "occurredOn", "VOL_DATE_OUT_OF_PERIOD",
-                    $"Date must be between {period.PeriodFrom:yyyy-MM-dd} and {period.PeriodTo:yyyy-MM-dd}", rawDate));
+                    $"Ngày phát sinh phải nằm trong kỳ từ {period.PeriodFrom:dd/MM/yyyy} đến {period.PeriodTo:dd/MM/yyyy}.", rawDate));
             else if (!eligible.DateIsActive(occurredOn))
                 rowErrors.Add(new(rowNumber, "occurredOn", "VOL_DATE_OUT_OF_PERIOD", "Ngày này nằm ngoài hiệu lực hợp đồng.", rawDate));
             else if (expectedUom is not null && !eligible.ServiceApplies(serviceCode, occurredOn))
                 rowErrors.Add(new(rowNumber, "serviceCode", "VOL_UNKNOWN_SERVICE", "Dịch vụ chưa thuộc hợp đồng vào ngày này.", serviceCode));
 
-            if (!decimal.TryParse(rawQuantity, NumberStyles.Number, CultureInfo.InvariantCulture, out var quantity)
+            const NumberStyles decimalStyles = NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite | NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
+            if (!decimal.TryParse(rawQuantity, decimalStyles, CultureInfo.InvariantCulture, out var quantity)
                 || quantity <= 0 || decimal.Round(quantity, 3) != quantity)
-                rowErrors.Add(new(rowNumber, "quantity", "VOL_QUANTITY_INVALID", "Quantity must be positive with at most 3 decimal places", rawQuantity));
+                rowErrors.Add(new(rowNumber, "quantity", "VOL_QUANTITY_INVALID", "Số lượng phải lớn hơn 0, dùng dấu chấm thập phân (.) và tối đa 3 chữ số lẻ.", rawQuantity));
 
             decimal? customerQty = null;
             if (rawCustomerQty.Length > 0)
             {
-                if (!decimal.TryParse(rawCustomerQty, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsedCustomerQty)
+                if (!decimal.TryParse(rawCustomerQty, decimalStyles, CultureInfo.InvariantCulture, out var parsedCustomerQty)
                     || parsedCustomerQty < 0 || decimal.Round(parsedCustomerQty, 3) != parsedCustomerQty)
-                    rowErrors.Add(new(rowNumber, "customerReportedQuantity", "VOL_QUANTITY_INVALID", "Customer reported quantity must be non-negative with at most 3 decimal places", rawCustomerQty));
+                    rowErrors.Add(new(rowNumber, "customerReportedQuantity", "VOL_QUANTITY_INVALID", "Sản lượng khách hàng báo phải không âm và tối đa 3 chữ số lẻ.", rawCustomerQty));
                 else
                     customerQty = parsedCustomerQty;
             }
 
             if (reference.Length > 0 && !references.Add(reference))
-                rowErrors.Add(new(rowNumber, "reference", "VOL_DUPLICATE_REFERENCE", "Reference is repeated in this file", reference));
+                rowErrors.Add(new(rowNumber, "reference", "VOL_DUPLICATE_REFERENCE", "Số tham chiếu bị trùng lặp trong cùng tệp nhập.", reference));
 
             errors.AddRange(rowErrors);
             if (rowErrors.Count == 0)
@@ -125,14 +126,14 @@ public sealed class VolumeImportService(
     public async Task<VolumeImportResponse> GetAsync(Guid batchId, CancellationToken ct)
     {
         var batch = await db.ImportBatches.AsNoTracking().SingleOrDefaultAsync(x => x.Id == batchId, ct)
-            ?? throw VolumeErrors.Exception(VolumeErrors.ImportNotFound, "Import batch not found");
+            ?? throw VolumeErrors.Exception(VolumeErrors.ImportNotFound, "Không tìm thấy đợt nhập dữ liệu.");
         return Map(batch);
     }
 
     public Task<BatchResult> CommitAsync(Guid batchId, Guid? actorId, CancellationToken ct) => tx.ExecuteAsync(async token =>
     {
         var batch = await db.ImportBatches.FromSqlInterpolated($"SELECT * FROM volume.import_batch WHERE id = {batchId} FOR UPDATE")
-            .SingleOrDefaultAsync(token) ?? throw VolumeErrors.Exception(VolumeErrors.ImportNotFound, "Import batch not found");
+            .SingleOrDefaultAsync(token) ?? throw VolumeErrors.Exception(VolumeErrors.ImportNotFound, "Không tìm thấy đợt nhập dữ liệu.");
         if (batch.Status != VolumeImportStatus.VALIDATED || batch.StagedRows is null)
             throw VolumeErrors.Exception(VolumeErrors.ImportNotValidated);
         var period = await db.Periods.FromSqlInterpolated($"SELECT * FROM volume.volume_period WHERE id = {batch.PeriodId} FOR SHARE")
@@ -167,6 +168,7 @@ public sealed class VolumeImportService(
         }
 
         batch.Commit(DateTimeOffset.UtcNow);
+        if (inserted > 0 || updated > 0) period.ClearSignature();
         await db.SaveChangesAsync(token);
         var user = users.Current();
         await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "VOLUME_IMPORT", batch.Id,
@@ -177,7 +179,7 @@ public sealed class VolumeImportService(
     public Task DiscardAsync(Guid batchId, Guid? actorId, CancellationToken ct) => tx.ExecuteAsync(async token =>
     {
         var batch = await db.ImportBatches.FromSqlInterpolated($"SELECT * FROM volume.import_batch WHERE id = {batchId} FOR UPDATE")
-            .SingleOrDefaultAsync(token) ?? throw VolumeErrors.Exception(VolumeErrors.ImportNotFound, "Import batch not found");
+            .SingleOrDefaultAsync(token) ?? throw VolumeErrors.Exception(VolumeErrors.ImportNotFound, "Không tìm thấy đợt nhập dữ liệu.");
         batch.Discard();
         await db.SaveChangesAsync(token);
         var user = users.Current();

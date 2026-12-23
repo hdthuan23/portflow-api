@@ -34,7 +34,7 @@ public abstract class CustomerIntegrationTest(IntegrationFixture fixture) : Inte
                     'Contract.Read', 'Contract.Create', 'Contract.Update', 'Contract.Submit', 'Contract.Clone',
                     'Addendum.Create', 'Addendum.Submit',
                     'PriceList.Read', 'PriceList.Create', 'PriceList.Submit',
-                    'Workflow.Act', 'PaymentSheet.Read', 'ESign.Read', 'Audit.Read', 'AI.Use'], 'DEPARTMENT', true),
+                    'Workflow.Act', 'PaymentSheet.Read', 'ESign.Read', 'AI.Use'], 'DEPARTMENT', true),
                 ('SALES_MANAGER', 'Trưởng phòng Kinh doanh', ARRAY[
                     'Customer.Read', 'Customer.Create', 'Customer.Update', 'Customer.Suspend',
                     'Contract.Read', 'Contract.Create', 'Contract.Update', 'Contract.Submit', 'Contract.Cancel', 'Contract.Clone',
@@ -46,7 +46,7 @@ public abstract class CustomerIntegrationTest(IntegrationFixture fixture) : Inte
                     'Contract.Read', 'Workflow.Act', 'AI.Use'], 'ALL', true),
                 ('OPERATIONS_LEAD', 'Trưởng phòng Khai thác', ARRAY[
                     'Volume.Read', 'Volume.Record', 'Volume.Lock', 'Volume.Import', 'Volume.ReopenPeriod',
-                    'Contract.Read', 'Workflow.Act', 'AI.Use'], 'ALL', true),
+                    'Contract.Read', 'Workflow.Act', 'Audit.Read', 'AI.Use'], 'ALL', true),
                 ('ACCOUNTANT', 'Kế toán', ARRAY[
                     'PaymentSheet.Read', 'PaymentSheet.Create', 'PaymentSheet.Reconcile', 'PaymentSheet.Submit',
                     'PaymentSheet.SendESign', 'PaymentSheet.Publish', 'PaymentSheet.Adjust',
@@ -56,7 +56,7 @@ public abstract class CustomerIntegrationTest(IntegrationFixture fixture) : Inte
                     'PaymentSheet.Read', 'PaymentSheet.Create', 'PaymentSheet.Reconcile', 'PaymentSheet.Submit',
                     'PaymentSheet.SendESign', 'PaymentSheet.Publish', 'PaymentSheet.Adjust',
                     'Volume.Read', 'PriceList.Read', 'Contract.Read',
-                    'ESign.Read', 'ESign.Cancel', 'ESign.Retry', 'Workflow.Act', 'AI.Use'], 'ALL', true),
+                    'ESign.Read', 'ESign.Cancel', 'ESign.Retry', 'Workflow.Act', 'Audit.Read', 'AI.Use'], 'ALL', true),
                 ('LEGAL', 'Pháp chế', ARRAY[
                     'Contract.Read', 'Workflow.Act', 'Audit.Read', 'AI.Use'], 'ALL', true),
                 ('DIRECTOR', 'Ban Giám đốc', ARRAY[

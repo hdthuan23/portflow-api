@@ -1,4 +1,6 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using PortFlow.Shared.Domain;
 using PortFlow.Shared.Idempotency;
 using PortFlow.Shared.Security;
 
@@ -11,8 +13,9 @@ public sealed class PaymentSheetsController(BillingService billing, ICurrentUser
     [HttpGet]
     [RequirePermission("PaymentSheet.Read")]
     public Task<PortFlow.Shared.Web.PageResponse<SheetRow>> List([FromQuery] string? status,
+        [FromQuery] string? q = null,
         [FromQuery] int page = 0, [FromQuery] int size = 20) =>
-        billing.ListAsync(status, page, size, HttpContext.RequestAborted);
+        billing.ListAsync(status, page, size, HttpContext.RequestAborted, q);
 
     [HttpGet("{id:guid}")]
     [RequirePermission("PaymentSheet.Read")]
@@ -44,9 +47,11 @@ public sealed class PaymentSheetsController(BillingService billing, ICurrentUser
     [HttpPost("{id:guid}/submit"), RequirePermission("PaymentSheet.Submit"), Idempotent]
     public async Task<ActionResult<SheetDetail>> Submit(Guid id, BillingVersion request) => Ok(await billing.SubmitAsync(id, request, HttpContext.RequestAborted));
 
-    [HttpPost("{id:guid}/send-esign"), RequirePermission("PaymentSheet.SendESign"), Idempotent]
+    [HttpPost("{id:guid}/send-esign"), Authorize, Idempotent]
     public async Task<ActionResult<SheetDetail>> SendSigning(Guid id, [FromHeader(Name = ISigningOtpGuard.HeaderName)] string? otpChallenge)
     {
+        if (!users.Current().Roles.Contains("DIRECTOR"))
+            throw new DomainException(SysErrorCode.SYS_FORBIDDEN, "Chỉ Ban Giám đốc mới có quyền ký điện tử bảng thanh toán.");
         await otpGuard.RequireVerifiedAsync(ISigningOtpGuard.ParseHeader(otpChallenge), "PAYMENT_SHEET", id, HttpContext.RequestAborted);
         return Ok(await billing.SendSigningAsync(id, HttpContext.RequestAborted));
     }

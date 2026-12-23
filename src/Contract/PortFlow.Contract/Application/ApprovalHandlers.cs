@@ -29,7 +29,7 @@ public sealed class ContractApprovalHandler(ContractDbContext db, ContractAccess
         var c = await access.ContractForUpdateAsync(null, id, ct);
         var now = clock.Now();
         if (c.RequiresESign != outcome.RequiresESign)
-            throw new PortFlow.Shared.Domain.DomainException(ContractErrorCode.CTR_INVALID_STATE, "Workflow signing outcome differs from the submitted revision requirement");
+            throw new PortFlow.Shared.Domain.DomainException(ContractErrorCode.CTR_INVALID_STATE, "Cấu hình yêu cầu ký điện tử đã thay đổi sau khi trình duyệt. Vui lòng giữ nguyên cấu hình lúc trình hoặc trả về chỉnh sửa để trình lại.");
         var version = await db.Versions.AsNoTracking().SingleOrDefaultAsync(v => v.ContractId == id && v.Revision == c.Revision, ct)
             ?? throw ContractTimeline.Missing("Submitted revision snapshot is missing");
         using (var submitted = System.Text.Json.JsonDocument.Parse(version.SnapshotJson))
@@ -90,7 +90,7 @@ public sealed class AddendumApprovalHandler(AddendumRules rules, ContractDbConte
     {
         var a = await access.AddendumForUpdateAsync(null, id, ct);
         var parent = await access.ContractForUpdateAsync(null, a.ContractId, ct);
-        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Parent contract was cancelled");
+        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Hợp đồng gốc đã bị hủy.");
         a.MarkUnderReview(clock.Now());
         await db.SaveChangesAsync(ct);
     }
@@ -99,11 +99,13 @@ public sealed class AddendumApprovalHandler(AddendumRules rules, ContractDbConte
     {
         var a = await access.AddendumForUpdateAsync(null, id, ct);
         var parent = await access.ContractForUpdateAsync(null, a.ContractId, ct);
-        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Parent contract was cancelled");
+        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Hợp đồng gốc đã bị hủy.");
         var now = clock.Now();
         await rules.ValidateAsync(parent, a.Id, a.Changes, a.EffectiveFrom, clock.Today(), true, ct);
         var submitted = ContractSubmissionPolicy.Read(a.SubmitConfigSnapshot);
-        var requiresESign = submitted.RequiresESign || outcome.RequiresESign;
+        if (submitted.RequiresESign != outcome.RequiresESign)
+            throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_INVALID_STATE, "Cấu hình yêu cầu ký điện tử của phụ lục đã thay đổi sau khi trình duyệt. Vui lòng giữ nguyên cấu hình lúc trình hoặc trả về chỉnh sửa để trình lại.");
+        var requiresESign = outcome.RequiresESign;
         ContractSubmissionPolicy.Validate(submitted, (await attachments.ListAsync(DocumentType, id, ct)).Count, ContractSubmissionPolicy.Fields(a));
         a.MarkApproved(now, requiresESign);
         // Dọn tệp nháp thừa trước khi khóa bản chính
@@ -122,7 +124,7 @@ public sealed class AddendumApprovalHandler(AddendumRules rules, ContractDbConte
     {
         var a = await access.AddendumForUpdateAsync(null, id, ct);
         var parent = await access.ContractForUpdateAsync(null, a.ContractId, ct);
-        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Parent contract was cancelled");
+        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Hợp đồng gốc đã bị hủy.");
         a.MarkRejected(clock.Now());
         await db.SaveChangesAsync(ct);
     }
@@ -131,7 +133,7 @@ public sealed class AddendumApprovalHandler(AddendumRules rules, ContractDbConte
     {
         var a = await access.AddendumForUpdateAsync(null, id, ct);
         var parent = await access.ContractForUpdateAsync(null, a.ContractId, ct);
-        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Parent contract was cancelled");
+        if (parent.Status == ContractStatus.CANCELLED) throw new PortFlow.Shared.Domain.DomainException(AddendumErrorCode.ADD_CONTRACT_NOT_ELIGIBLE, "Hợp đồng gốc đã bị hủy.");
         a.MarkRevisionRequested(clock.Now());
         await db.SaveChangesAsync(ct);
     }
@@ -140,6 +142,14 @@ public sealed class AddendumApprovalHandler(AddendumRules rules, ContractDbConte
     {
         var a = await access.AddendumAsync(null, id, ct);
         var c = await access.ContractAsync(null, a.ContractId, ct);
-        return new(a.Number, $"Addendum {a.Type} – {c.Title}", (await customers.GetSummaryAsync(c.CustomerId, ct))?.Name, c.Value, c.Currency);
+        var typeLabel = a.Type switch
+        {
+            AddendumType.EXTENSION => "Gia hạn hợp đồng",
+            AddendumType.PRICE_CHANGE => "Điều chỉnh đơn giá",
+            AddendumType.SERVICE_ADDITION => "Bổ sung dịch vụ",
+            AddendumType.PAYMENT_TERMS => "Điều khoản thanh toán",
+            _ => a.Type.ToString(),
+        };
+        return new(a.Number, $"Phụ lục {typeLabel} – {c.Title}", (await customers.GetSummaryAsync(c.CustomerId, ct))?.Name, c.Value, c.Currency);
     }
 }

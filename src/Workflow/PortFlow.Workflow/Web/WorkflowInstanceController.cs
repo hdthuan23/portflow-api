@@ -21,7 +21,8 @@ public sealed class WorkflowInstanceController(
     WorkflowEngine engine,
     InstanceQueryService queries,
     IUserDirectory directory,
-    ICurrentUserProvider users) : ControllerBase
+    ICurrentUserProvider users,
+    ISigningOtpGuard otpGuard) : ControllerBase
 {
     [HttpGet("{id:guid}")]
     [Authorize]
@@ -37,9 +38,23 @@ public sealed class WorkflowInstanceController(
     [Idempotent]
     [Authorize]
     [TypeFilter(typeof(StepActorFilter))]
-    public Task<ActionResult<ActionResponse>> Approve(Guid id, Guid stepId,
-        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ActionRequest? request) =>
-        ActAsync(id, stepId, ActionType.APPROVE, request);
+    public async Task<ActionResult<ActionResponse>> Approve(Guid id, Guid stepId,
+        [FromHeader(Name = ISigningOtpGuard.HeaderName)] string? otpChallenge,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ActionRequest? request)
+    {
+        var view = await queries.DetailAsync(id, users.Current(), HttpContext.RequestAborted);
+        var step = view.Steps.FirstOrDefault(s => s.Id == stepId);
+        // Kế toán trưởng duyệt bước 1 Bảng thanh toán phải xác thực OTP để ký chịu trách nhiệm số liệu (tích xanh trên PDF)
+        if (view.DocumentType == "PAYMENT_SHEET" && step is { Order: 1 })
+        {
+            await otpGuard.RequireVerifiedAsync(
+                ISigningOtpGuard.ParseHeader(otpChallenge),
+                "PAYMENT_SHEET",
+                view.DocumentId,
+                HttpContext.RequestAborted);
+        }
+        return await ActAsync(id, stepId, ActionType.APPROVE, request);
+    }
 
     [HttpPost("{id:guid}/steps/{stepId:guid}/reject")]
     [Idempotent]

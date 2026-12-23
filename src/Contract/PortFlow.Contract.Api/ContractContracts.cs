@@ -16,6 +16,8 @@ public partial interface IContractQuery
     Task<IReadOnlyList<DateRange>> GetEffectivePeriodsAsync(Guid contractId, DateRange period, CancellationToken ct = default);
     Task<Guid?> GetAddendumParentAsync(Guid addendumId, CancellationToken ct = default);
     Task<Guid?> GetNotificationOwnerAsync(Guid contractId, CancellationToken ct = default);
+    Task<(Guid? OwnerId, string? Number)> GetAddendumNotificationInfoAsync(Guid addendumId, CancellationToken ct = default) =>
+        Task.FromResult<(Guid?, string?)>((null, null));
     Task<bool> IsActiveThroughoutAsync(Guid contractId, DateRange period, CancellationToken ct = default);
     Task<ContractSummary?> GetActiveAtAsync(Guid contractId, LocalDate? date, CancellationToken ct = default);
     Task<ContractTermsDto?> GetTermsAtAsync(Guid contractId, LocalDate? date, CancellationToken ct = default);

@@ -127,12 +127,37 @@ public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender
         return await PageAsync(query.OrderByDescending(x => x.Id), page, size, ct);
     }
 
+    private static readonly string[] AdminOnlyEntityTypes = ["USER", "HTTP_REQUEST", "AuditExport", "AUDIT_QUERY"];
+
+    private static string[]? GetAllowedEntityTypes(ICurrentUser user)
+    {
+        if (user.Permissions.Contains(Permission.SYSTEM_ADMIN) || user.Roles.Contains("ADMIN"))
+            return null;
+        if (user.Permissions.Contains(Permission.AUDIT_READ_ALL) || user.Roles.Contains("DIRECTOR"))
+            return null; // Filtered separately to exclude AdminOnlyEntityTypes
+        var allowed = new HashSet<string>(StringComparer.Ordinal);
+        if (user.Roles.Contains("SALES_MANAGER"))
+            allowed.UnionWith(["CUSTOMER", "CONTRACT", "ADDENDUM", "PRICE_LIST", "SERVICE_GROUP", "SERVICE", "WORKFLOW_INSTANCE", "WORKFLOW_STEP", "SIGNING_SESSION"]);
+        if (user.Roles.Contains("LEGAL"))
+            allowed.UnionWith(["CUSTOMER", "CONTRACT", "ADDENDUM", "WORKFLOW_INSTANCE", "WORKFLOW_STEP", "SIGNING_SESSION"]);
+        if (user.Roles.Contains("OPERATIONS_LEAD"))
+            allowed.UnionWith(["VOLUME_PERIOD", "VOLUME_RECORD", "VOLUME_IMPORT", "CONTRACT"]);
+        if (user.Roles.Contains("CHIEF_ACCOUNTANT"))
+            allowed.UnionWith(["PAYMENT_SHEET", "BILLING_HOLD", "VOLUME_PERIOD", "WORKFLOW_INSTANCE", "WORKFLOW_STEP", "SIGNING_SESSION"]);
+        return allowed.Count > 0 ? [.. allowed] : null;
+    }
+
     public async Task<AuditPage> SearchAsync(AuditSearchQuery filter, CancellationToken ct)
     {
         var user = RequireAuditRead();
         ValidateRange(filter.From, filter.To);
         var query = Filter(db.Entries.AsNoTracking(), filter.EntityType, filter.EntityId, filter.ActorId,
             filter.Action, filter.From, filter.To, filter.CorrelationId);
+        var isAdmin = user.Permissions.Contains(Permission.SYSTEM_ADMIN) || user.Roles.Contains("ADMIN");
+        if (!isAdmin)
+            query = query.Where(x => !AdminOnlyEntityTypes.Contains(x.EntityType));
+        if (GetAllowedEntityTypes(user) is { } allowedTypes)
+            query = query.Where(x => allowedTypes.Contains(x.EntityType));
         var actorIds = await GetScopeActorIdsAsync(user, ct);
         if (actorIds is not null)
         {
@@ -184,28 +209,38 @@ public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender
         var actorIds = await GetScopeActorIdsAsync(user, ct);
         if (actorIds is null) return;
 
-        if (IsDepartmentManager(user) && root is "CONTRACT" or "ADDENDUM" && await scopes.HasPermissionAsync(user, id, root, ct))
-            return;
+        if (IsDepartmentManager(user) && root is "CONTRACT" or "ADDENDUM")
+        {
+            if (await scopes.HasPermissionAsync(user, id, root, ct))
+                return;
+            throw new DomainException(SysErrorCode.SYS_NOT_FOUND);
+        }
+
+        var parentContractId = root == "ADDENDUM"
+            ? await contracts.GetAddendumParentAsync(id, ct)
+            : null;
 
         var hasAuditInvolvement = await db.Entries.AsNoTracking().AnyAsync(x =>
-            x.RootType == root && x.RootId == id &&
+            ((x.RootType == root && x.RootId == id)
+             || (parentContractId != null && x.RootType == "CONTRACT" && x.RootId == parentContractId.Value && x.EntityType == "ADDENDUM" && x.EntityId == id)) &&
             ((x.ActorId != null && actorIds.Contains(x.ActorId.Value))
              || (x.OnBehalfOf != null && actorIds.Contains(x.OnBehalfOf.Value))), ct);
         if (hasAuditInvolvement) return;
 
         var conn = await session.OpenAsync(ct);
+        var docIds = parentContractId is { } parentId ? new[] { id, parentId } : new[] { id };
         var hasWorkflowInvolvement = await conn.ExecuteScalarAsync<bool>(new CommandDefinition(
             """
             SELECT EXISTS (
                 SELECT 1
                 FROM workflow.workflow_instance wi
                 LEFT JOIN workflow.step_instance si ON si.instance_id = wi.id
-                WHERE wi.document_id = @id
+                WHERE wi.document_id = ANY(@docIds)
                   AND (wi.submitter_id = ANY(@actorIds)
                        OR si.acted_by = ANY(@actorIds)
                        OR si.assignee_user_ids && @actorIds)
             )
-            """, new { id, actorIds }, cancellationToken: ct));
+            """, new { docIds, actorIds }, cancellationToken: ct));
         if (hasWorkflowInvolvement) return;
 
         throw new DomainException(SysErrorCode.SYS_FORBIDDEN);

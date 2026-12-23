@@ -94,6 +94,31 @@ public sealed class BillingStore(DbSession session)
             : await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<string?>(
                 Command("SELECT full_name FROM identity.app_user WHERE id=@userId", new { userId }, ct));
 
+    public async Task<(string ApproverName, DateTimeOffset ApprovedAt)?> ChiefAccountantApprovalAsync(Guid sheetId, CancellationToken ct)
+    {
+        var row = await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<ChiefApprovalRow>(Command("""
+            SELECT COALESCE(u.full_name, 'Kế toán trưởng') AS "ApproverName",
+                   s.completed_at AS "ApprovedAt"
+            FROM workflow.workflow_instance wi
+            JOIN workflow.step_instance s ON s.instance_id = wi.id AND s.round = wi.round
+            LEFT JOIN identity.app_user u ON u.id = s.acted_by
+            WHERE wi.document_type = 'PAYMENT_SHEET'
+              AND wi.document_id = @sheetId
+              AND s.step_order = 1
+              AND s.status = 'COMPLETED'
+              AND s.decision = 'APPROVED'
+            ORDER BY wi.submitted_at DESC, s.completed_at DESC
+            LIMIT 1
+            """, new { sheetId }, ct));
+        return row is null ? null : (row.ApproverName, row.ApprovedAt.ToDateTimeOffset());
+    }
+
+    private sealed class ChiefApprovalRow
+    {
+        public string ApproverName { get; set; } = "";
+        public Instant ApprovedAt { get; set; }
+    }
+
     public async Task<bool> CorrectionPendingAsync(Guid id, CancellationToken ct) =>
         await PendingCorrectionAsync(id, ct) is not null;
 
@@ -131,11 +156,12 @@ public sealed class BillingStore(DbSession session)
         await (await session.OpenAsync(ct)).QuerySingleOrDefaultAsync<LineRow>(
             Command($"SELECT {LineColumns} FROM billing.payment_sheet_line WHERE id=@id", new { id }, ct));
 
-    public async Task<PageResponse<SheetRow>> ListAsync(string? status, int page, int size, CancellationToken ct)
+    public async Task<PageResponse<SheetRow>> ListAsync(string? status, int page, int size, CancellationToken ct, string? q = null)
     {
         var connection = await session.OpenAsync(ct);
-        var filter = "WHERE (@status IS NULL OR status=@status)";
-        var args = new { status, limit = size, offset = page * size };
+        var normalizedQ = string.IsNullOrWhiteSpace(q) ? null : $"%{q.Trim()}%";
+        var filter = "WHERE (@status IS NULL OR status=@status) AND (@q IS NULL OR number ILIKE @q)";
+        var args = new { status, q = normalizedQ, limit = size, offset = page * size };
         var count = await connection.ExecuteScalarAsync<long>(Command(
             $"SELECT count(*) FROM billing.payment_sheet {filter}", args, ct));
         var rows = (await connection.QueryAsync<SheetRow>(Command(

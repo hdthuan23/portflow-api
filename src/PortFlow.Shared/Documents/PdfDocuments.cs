@@ -8,7 +8,9 @@ namespace PortFlow.Shared.Documents;
 public static class PdfDocuments
 {
     private static readonly object Sync = new();
-    private static void Init() { lock (Sync) { GlobalFontSettings.FontResolver ??= new DocumentFontResolver(); } }
+    private static readonly XPdfFontOptions Unicode = new(PdfFontEncoding.Unicode);
+    public static void EnsureFontResolver() { lock (Sync) { GlobalFontSettings.FontResolver ??= new DocumentFontResolver(); } }
+    private static void Init() => EnsureFontResolver();
 
     public static byte[] Render(string title, IEnumerable<string> lines)
     {
@@ -22,8 +24,8 @@ public static class PdfDocuments
     }
 
     /// <summary>
-    /// Đóng dấu mộc đỏ công ty + khung chữ ký điện tử trực tiếp vào góc chữ ký Ban Giám đốc (tay phải)
-    /// trên trang cuối của tài liệu gốc, đồng thời đính kèm trang chứng thực ký số đầy đủ SHA-256.
+    /// Đóng dấu mộc tròn đỏ công ty + khung chữ ký điện tử trực tiếp vào cột chữ ký Ban Giám đốc (tay phải)
+    /// trên trang cuối của tài liệu gốc.
     /// </summary>
     public static byte[] AppendSimulationPage(byte[] original, IEnumerable<string> lines)
     {
@@ -33,21 +35,18 @@ public static class PdfDocuments
         using var document = PdfReader.Open(input, PdfDocumentOpenMode.Modify);
 
         var signerName = ExtractSignerName(lineList) ?? "Ban Giám đốc PortFlow";
-        var signedTime = ExtractTimestamp(lineList) ?? DateTimeOffset.UtcNow.ToString("dd/MM/yyyy HH:mm:ss 'UTC'");
+        var signedTime = ExtractTimestamp(lineList) ?? DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm:ss");
 
-        // 1. Đóng trực tiếp dấu mộc đỏ + khung chữ ký điện tử lên vùng chữ ký tay phải (Ban Giám đốc) của trang cuối tài liệu gốc
+        // Đóng trực tiếp khung chữ ký điện tử + dấu mộc tròn đỏ công ty đúng vào vị trí cột BAN GIÁM ĐỐC của trang cuối
         if (document.PageCount > 0)
         {
             var lastPage = document.Pages[document.PageCount - 1];
             using var gfx = XGraphics.FromPdfPage(lastPage, XGraphicsPdfPageOptions.Append);
             var w = lastPage.Width.Point;
             var h = lastPage.Height.Point;
-            // Đặt ở góc phải phía dưới — ngay vùng cột chữ ký BAN GIÁM ĐỐC
-            DrawDigitalSealAndSignature(gfx, w - 215, h - 195, signerName, signedTime);
+            var (sealX, sealY) = TryParseSignaturePosition(document.Info.Keywords, w - 210, h - 185);
+            DrawDigitalSealAndSignature(gfx, sealX, sealY, signerName, signedTime);
         }
-
-        // 2. Kèm trang chứng thực ký số ghi rõ phiên ký, SHA-256 tài liệu gốc và danh sách người ký
-        AddCertificatePage(document, lineList, signerName, signedTime);
 
         using var output = new MemoryStream();
         document.Save(output, false);
@@ -55,65 +54,132 @@ public static class PdfDocuments
     }
 
     /// <summary>
-    /// Vẽ dấu mộc tròn đỏ công ty (chuẩn văn thư VN) kèm khung chữ ký số hợp lệ lên trang PDF bất kỳ.
+    /// Vẽ khung chữ ký điện tử hợp lệ kèm dấu mộc tròn đỏ công ty (to hơn, đặt phía dưới đè nhẹ lên cạnh dưới khung ký).
     /// </summary>
     public static void DrawDigitalSealAndSignature(XGraphics gfx, double x, double y, string signerName, string signedAtText, string companyName = "CÔNG TY CP CẢNG PORTFLOW")
     {
         var stampRed = XColor.FromArgb(204, 24, 30);
         var stampFill = XColor.FromArgb(18, 204, 24, 30);
         var validGreen = XColor.FromArgb(22, 128, 60);
-        var boxFill = XColor.FromArgb(242, 255, 248, 248);
+        var boxFill = XColor.FromArgb(245, 255, 249, 249);
 
-        var penOuter = new XPen(stampRed, 2.0);
-        var penInner = new XPen(stampRed, 0.9);
+        var penOuter = new XPen(stampRed, 2.2);
+        var penInner = new XPen(stampRed, 0.95);
         var penBox = new XPen(stampRed, 1.1);
         var brushRed = new XSolidBrush(stampRed);
         var brushGreen = new XSolidBrush(validGreen);
         var brushBox = new XSolidBrush(boxFill);
         var brushSealBg = new XSolidBrush(stampFill);
 
-        // Khung chữ ký số hình chữ nhật viền đỏ (nền trong mờ)
-        var boxRect = new XRect(x + 28, y + 12, 152, 68);
+        // 1. Khung chữ ký số nằm căn giữa cột Ban Giám đốc
+        const double boxWidth = 152.0;
+        const double boxHeight = 54.0;
+        var boxRect = new XRect(x, y, boxWidth, boxHeight);
         gfx.DrawRectangle(penBox, brushBox, boxRect);
 
-        var fTitle = new XFont("PortFlow", 7.3);
-        var fSmall = new XFont("PortFlow", 6.5);
-        var fTiny = new XFont("PortFlow", 5.8);
+        var fTitle = new XFont("Arial", 6.8, XFontStyleEx.Bold, Unicode);
+        var fSmall = new XFont("Arial", 6.2, XFontStyleEx.Regular, Unicode);
+        var fTiny = new XFont("Arial", 5.5, XFontStyleEx.Regular, Unicode);
+        var fSealBold = new XFont("Arial", 7.2, XFontStyleEx.Bold, Unicode);
+        var fSealSub = new XFont("Arial", 5.8, XFontStyleEx.Bold, Unicode);
+        var fSealMst = new XFont("Arial", 5.2, XFontStyleEx.Regular, Unicode);
 
-        // Vẽ dấu tích xanh vector (không phụ thuộc glyph font trên Windows/Linux)
-        var penCheck = new XPen(validGreen, 1.5) { LineCap = XLineCap.Round, LineJoin = XLineJoin.Round };
+        // Dấu tích xanh vector sắc nét
+        var penCheck = new XPen(validGreen, 1.45) { LineCap = XLineCap.Round, LineJoin = XLineJoin.Round };
+        gfx.DrawLines(penCheck,
+        [
+            new XPoint(boxRect.X + 7, boxRect.Y + 9.8),
+            new XPoint(boxRect.X + 9.8, boxRect.Y + 12.8),
+            new XPoint(boxRect.X + 15.0, boxRect.Y + 6.6),
+        ]);
+        gfx.DrawString("ĐÃ KÝ ĐIỆN TỬ (VALID)", fTitle, brushGreen, new XPoint(boxRect.X + 18, boxRect.Y + 12.2));
+        gfx.DrawString("Ký bởi: " + Truncate(signerName, 24), fSmall, brushRed, new XPoint(boxRect.X + 7, boxRect.Y + 23.5));
+        gfx.DrawString("Đơn vị: " + Truncate(companyName, 25), fTiny, brushRed, new XPoint(boxRect.X + 7, boxRect.Y + 32.8));
+        gfx.DrawString("Thời gian: " + Truncate(signedAtText, 22), fTiny, brushRed, new XPoint(boxRect.X + 7, boxRect.Y + 41.5));
+        gfx.DrawString("Chứng thực bởi PortFlow E-Sign", fTiny, XBrushes.DimGray, new XPoint(boxRect.X + 7, boxRect.Y + 49.5));
+
+        // 2. Dấu mộc tròn đỏ công ty to hơn, đặt phía dưới khung ký và chỉ đè nhẹ lên mép dưới khung (không che dòng Thời gian hay chữ chức danh bên dưới)
+        var cx = boxRect.X + boxWidth / 2.0;
+        var cy = boxRect.Y + boxHeight + 28.0; // đỉnh vòng tròn = boxBottom - 10pt (chỉ chạm nhẹ mép dưới khung)
+        var rOuter = 38.0;
+        var rMid = 34.8;
+        var rInner = 21.5;
+
+        gfx.DrawEllipse(penOuter, brushSealBg, cx - rOuter, cy - rOuter, rOuter * 2, rOuter * 2);
+        gfx.DrawEllipse(penInner, cx - rMid, cy - rMid, rMid * 2, rMid * 2);
+        gfx.DrawEllipse(penInner, cx - rInner, cy - rInner, rInner * 2, rInner * 2);
+
+        // Hai ngôi sao 5 cánh cân đối giữa vành ngoài và vòng trong
+        DrawFivePointStar(gfx, brushRed, cx - 28.2, cy, 3.0, 1.2);
+        DrawFivePointStar(gfx, brushRed, cx + 28.2, cy, 3.0, 1.2);
+
+        var centerFmt = new XStringFormat { Alignment = XStringAlignment.Center, LineAlignment = XLineAlignment.Center };
+        gfx.DrawString("CÔNG TY CP", fSealSub, brushRed, new XRect(cx - 30, cy - 31.5, 60, 10), centerFmt);
+        gfx.DrawString("PORTFLOW", fSealBold, brushRed, new XRect(cx - 21, cy - 9.5, 42, 10), centerFmt);
+        gfx.DrawString("ĐÃ KÝ SỐ", fSealSub, brushRed, new XRect(cx - 21, cy + 2.5, 42, 9), centerFmt);
+        gfx.DrawString("MST 0300000000", fSealMst, brushRed, new XRect(cx - 28, cy + 21.5, 56, 9), centerFmt);
+    }
+
+    private static (double X, double Y) TryParseSignaturePosition(string? keywords, double fallbackX, double fallbackY)
+    {
+        if (!string.IsNullOrWhiteSpace(keywords))
+        {
+            const string marker = "SIG_POS:";
+            var idx = keywords.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                var part = keywords[(idx + marker.Length)..].Split(' ', ';', '|')[0];
+                var coords = part.Split(',');
+                if (coords.Length == 2 &&
+                    double.TryParse(coords[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var px) &&
+                    double.TryParse(coords[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var py))
+                {
+                    return (px, py);
+                }
+            }
+        }
+        return (fallbackX, fallbackY);
+    }
+
+    /// <summary>
+    /// Vẽ khung chữ ký điện tử cá nhân (KHÔNG có dấu mộc tròn đỏ công ty — dành cho Trưởng phòng Khai thác / Kế toán trưởng ký OTP chịu trách nhiệm).
+    /// </summary>
+    public static void DrawPersonalSignatureBox(
+        XGraphics gfx,
+        double x,
+        double y,
+        string signerName,
+        string signedAtText,
+        string departmentLabel = "Phòng Khai thác",
+        string headingText = "ĐÃ KÝ XÁC NHẬN SỐ LIỆU")
+    {
+        var validGreen = XColor.FromArgb(22, 130, 54);
+        var navyInk = XColor.FromArgb(17, 62, 95);
+        var boxFill = XColor.FromArgb(245, 252, 246);
+        var penBox = new XPen(validGreen, 1.0);
+        var brushGreen = new XSolidBrush(validGreen);
+        var brushNavy = new XSolidBrush(navyInk);
+        var brushBox = new XSolidBrush(boxFill);
+
+        var boxRect = new XRect(x, y, 152, 60);
+        gfx.DrawRectangle(penBox, brushBox, boxRect);
+
+        var fTitle = new XFont("Arial", 6.6, XFontStyleEx.Bold, Unicode);
+        var fSmall = new XFont("Arial", 6.2, XFontStyleEx.Regular, Unicode);
+        var fTiny = new XFont("Arial", 5.6, XFontStyleEx.Regular, Unicode);
+
+        var penCheck = new XPen(validGreen, 1.4) { LineCap = XLineCap.Round, LineJoin = XLineJoin.Round };
         gfx.DrawLines(penCheck,
         [
             new XPoint(boxRect.X + 7, boxRect.Y + 10.5),
             new XPoint(boxRect.X + 9.8, boxRect.Y + 13.5),
             new XPoint(boxRect.X + 15.2, boxRect.Y + 7.2),
         ]);
-        gfx.DrawString("ĐÃ KÝ ĐIỆN TỬ (SIGNATURE VALID)", fTitle, brushGreen, new XPoint(boxRect.X + 18, boxRect.Y + 13));
-        gfx.DrawString("Ký bởi: " + Truncate(signerName, 26), fSmall, brushRed, new XPoint(boxRect.X + 6, boxRect.Y + 27));
-        gfx.DrawString("Đơn vị: " + Truncate(companyName, 26), fTiny, brushRed, new XPoint(boxRect.X + 6, boxRect.Y + 39));
-        gfx.DrawString("Thời gian: " + Truncate(signedAtText, 24), fTiny, brushRed, new XPoint(boxRect.X + 6, boxRect.Y + 50));
-        gfx.DrawString("Chứng thực bởi PortFlow E-Sign", fTiny, XBrushes.DimGray, new XPoint(boxRect.X + 6, boxRect.Y + 61));
-
-        // Dấu mộc tròn đỏ công ty đóng chồng nhẹ góc trái khung chữ ký (chuẩn văn thư VN)
-        var cx = x + 36;
-        var cy = y + 46;
-        var rOuter = 34.0;
-        var rMid = 31.0;
-        var rInner = 20.0;
-
-        gfx.DrawEllipse(penOuter, brushSealBg, cx - rOuter, cy - rOuter, rOuter * 2, rOuter * 2);
-        gfx.DrawEllipse(penInner, cx - rMid, cy - rMid, rMid * 2, rMid * 2);
-        gfx.DrawEllipse(penInner, cx - rInner, cy - rInner, rInner * 2, rInner * 2);
-
-        // Vẽ 2 ngôi sao 5 cánh vector hai bên giữa vòng dấu mộc đỏ
-        DrawFivePointStar(gfx, brushRed, cx - 25.5, cy, 3.2, 1.3);
-        DrawFivePointStar(gfx, brushRed, cx + 25.5, cy, 3.2, 1.3);
-
-        var centerFmt = new XStringFormat { Alignment = XStringAlignment.Center, LineAlignment = XLineAlignment.Center };
-        gfx.DrawString("CÔNG TY CP", fTiny, brushRed, new XRect(cx - 28, cy - 29, 56, 10), centerFmt);
-        gfx.DrawString("PORTFLOW", fSmall, brushRed, new XRect(cx - 22, cy - 9, 44, 10), centerFmt);
-        gfx.DrawString("ĐÃ KÝ SỐ", fTiny, brushRed, new XRect(cx - 22, cy + 2, 44, 10), centerFmt);
-        gfx.DrawString("MST 0300000000", fTiny, brushRed, new XRect(cx - 28, cy + 20, 56, 10), centerFmt);
+        gfx.DrawString(headingText, fTitle, brushGreen, new XPoint(boxRect.X + 18, boxRect.Y + 13));
+        gfx.DrawString("Ký bởi: " + Truncate(signerName, 25), fSmall, brushNavy, new XPoint(boxRect.X + 6, boxRect.Y + 25));
+        gfx.DrawString("Bộ phận: " + Truncate(departmentLabel, 24), fTiny, brushNavy, new XPoint(boxRect.X + 6, boxRect.Y + 35));
+        gfx.DrawString("Thời gian: " + Truncate(signedAtText, 24), fTiny, brushNavy, new XPoint(boxRect.X + 6, boxRect.Y + 45));
+        gfx.DrawString("Xác thực OTP · PortFlow", fTiny, XBrushes.DimGray, new XPoint(boxRect.X + 6, boxRect.Y + 54));
     }
 
     private static void DrawFivePointStar(XGraphics gfx, XBrush brush, double cx, double cy, double rOuter, double rInner)
@@ -152,63 +218,72 @@ public static class PdfDocuments
         page.Size = PdfSharp.PageSize.A4;
         var gfx = XGraphics.FromPdfPage(page);
 
-        var navy = XColor.FromArgb(17, 62, 95);
-        var lightRow = XColor.FromArgb(245, 248, 251);
-        var diffBg = XColor.FromArgb(255, 241, 240);
-        var diffRed = XColor.FromArgb(207, 19, 34);
-        var borderPen = new XPen(XColor.FromArgb(214, 219, 226), 0.5);
+        var inkBlack = XColor.FromArgb(17, 24, 39);
+        var mutedGray = XColor.FromArgb(85, 92, 102);
+        var diffRed = XColor.FromArgb(185, 28, 28);
+        var headerPen = new XPen(XColor.FromArgb(55, 65, 81), 0.75);
+        var borderPen = new XPen(XColor.FromArgb(156, 163, 175), 0.5);
 
-        var fBold11 = new XFont("PortFlow", 11);
-        var fTitle = new XFont("PortFlow", 14);
-        var fMeta = new XFont("PortFlow", 9);
-        var fTblHead = new XFont("PortFlow", 8);
-        var fTbl = new XFont("PortFlow", 8);
-        var fSmall = new XFont("PortFlow", 7.5);
+        var brushInk = new XSolidBrush(inkBlack);
+        var brushMuted = new XSolidBrush(mutedGray);
+        var fBold11 = new XFont("Arial", 10.5, XFontStyleEx.Bold, Unicode);
+        var fMotto = new XFont("Arial", 9.5, XFontStyleEx.Bold, Unicode);
+        var fTitle = new XFont("Arial", 13.5, XFontStyleEx.Bold, Unicode);
+        var fMeta = new XFont("Arial", 9, XFontStyleEx.Regular, Unicode);
+        var fMetaBold = new XFont("Arial", 9, XFontStyleEx.Bold, Unicode);
+        var fTblHead = new XFont("Arial", 8.2, XFontStyleEx.Bold, Unicode);
+        var fTbl = new XFont("Arial", 8.2, XFontStyleEx.Regular, Unicode);
+        var fSmall = new XFont("Arial", 7.6, XFontStyleEx.Regular, Unicode);
+        var fSmallItalic = new XFont("Arial", 7.8, XFontStyleEx.Italic, Unicode);
         var center = new XStringFormat { Alignment = XStringAlignment.Center, LineAlignment = XLineAlignment.Center };
 
         try
         {
-            double y = 36;
-            gfx.DrawString("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", fBold11, XBrushes.Black, new XRect(40, y, 515, 16), center);
+            double y = 38;
+            gfx.DrawString("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", fBold11, brushInk, new XRect(40, y, 515, 15), center);
             y += 16;
-            gfx.DrawString("Độc lập – Tự do – Hạnh phúc", fMeta, XBrushes.Black, new XRect(40, y, 515, 14), center);
-            y += 22;
-            gfx.DrawString("BIÊN BẢN ĐỐI SOÁT & XÁC NHẬN SẢN LƯỢNG", fTitle, new XSolidBrush(navy), new XRect(40, y, 515, 20), center);
-            y += 26;
+            gfx.DrawString("Độc lập – Tự do – Hạnh phúc", fMotto, brushInk, new XRect(40, y, 515, 14), center);
+            y += 16;
+            gfx.DrawLine(headerPen, 232, y, 363, y);
+            y += 18;
+            gfx.DrawString("BIÊN BẢN ĐỐI SOÁT & XÁC NHẬN SẢN LƯỢNG", fTitle, brushInk, new XRect(40, y, 515, 20), center);
+            y += 30;
 
-            gfx.DrawString($"Hợp đồng: {contractNumber}", fMeta, XBrushes.Black, new XPoint(40, y));
-            gfx.DrawString($"Kỳ sản lượng: {periodRange}", fMeta, XBrushes.Black, new XPoint(310, y));
-            y += 15;
-            gfx.DrawString($"Khách hàng: {Truncate(customerName, 50)}", fMeta, XBrushes.Black, new XPoint(40, y));
-            gfx.DrawString($"Trạng thái: {statusText}", fMeta, XBrushes.Black, new XPoint(310, y));
-            y += 15;
+            gfx.DrawString($"Hợp đồng: {contractNumber}", fMetaBold, brushInk, new XPoint(40, y));
+            gfx.DrawString($"Kỳ sản lượng: {periodRange}", fMeta, brushInk, new XPoint(315, y));
+            y += 16;
+            gfx.DrawString($"Khách hàng: {Truncate(customerName, 44)}", fMeta, brushInk, new XPoint(40, y));
+            gfx.DrawString($"Trạng thái: {statusText}", fMeta, brushInk, new XPoint(315, y));
+            y += 16;
             if (!string.IsNullOrWhiteSpace(departmentSignerName))
             {
-                gfx.DrawString($"Người ký xác nhận chịu trách nhiệm: {departmentSignerName} ({signedAtText ?? "—"})", fMeta, new XSolidBrush(navy), new XPoint(40, y));
-                y += 15;
+                gfx.DrawString($"Người ký xác nhận chịu trách nhiệm: {departmentSignerName} ({signedAtText ?? "—"})", fMeta, brushInk, new XPoint(40, y));
+                y += 16;
             }
             if (!string.IsNullOrWhiteSpace(signatureHash))
             {
-                gfx.DrawString($"Mã xác thực chữ ký (SHA-256): {signatureHash}", fSmall, XBrushes.DimGray, new XPoint(40, y));
+                gfx.DrawString($"Mã xác thực toàn vẹn (SHA-256): {signatureHash}", fSmall, brushMuted, new XPoint(40, y));
                 y += 14;
             }
 
-            y += 8;
-            double[] colX = [40, 102, 198, 258, 318, 378, 425, 555];
+            y += 12;
+            double[] colX = [40, 100, 196, 250, 304, 362, 434, 555];
             string[] headers = ["Ngày", "Mã dịch vụ", "Cảng ghi", "KH báo", "Chênh lệch", "ĐVT", "Người xác nhận"];
 
             void DrawHeader()
             {
-                gfx.DrawRectangle(new XSolidBrush(navy), colX[0], y, colX[^1] - colX[0], 20);
+                gfx.DrawRectangle(headerPen, XBrushes.White, colX[0], y, colX[^1] - colX[0], 22);
+                for (var i = 1; i < colX.Length - 1; i++)
+                    gfx.DrawLine(borderPen, colX[i], y, colX[i], y + 22);
                 for (var i = 0; i < headers.Length; i++)
-                    gfx.DrawString(headers[i], fTblHead, XBrushes.White, new XPoint(colX[i] + 4, y + 13));
-                y += 20;
+                    gfx.DrawString(headers[i], fTblHead, brushInk, new XRect(colX[i] + 4, y, colX[i + 1] - colX[i] - 8, 22), XStringFormats.CenterLeft);
+                y += 22;
             }
 
             DrawHeader();
             for (var idx = 0; idx < rows.Count; idx++)
             {
-                if (y > 670)
+                if (y > 650)
                 {
                     gfx.Dispose();
                     page = doc.AddPage();
@@ -219,17 +294,21 @@ public static class PdfDocuments
                 }
 
                 var r = rows[idx];
-                var rowBrush = r.HasDiff ? new XSolidBrush(diffBg) : (idx % 2 == 1 ? new XSolidBrush(lightRow) : XBrushes.White);
-                gfx.DrawRectangle(borderPen, rowBrush, colX[0], y, colX[^1] - colX[0], 18);
+                gfx.DrawRectangle(borderPen, XBrushes.White, colX[0], y, colX[^1] - colX[0], 20);
+                for (var i = 1; i < colX.Length - 1; i++)
+                    gfx.DrawLine(borderPen, colX[i], y, colX[i], y + 20);
 
-                var textBrush = r.HasDiff ? new XSolidBrush(diffRed) : XBrushes.Black;
-                string[] vals = [r.Date, Truncate(r.ServiceCode, 16), r.PortQty, r.CustomerQty, r.Diff, r.Uom, Truncate(r.ConfirmedBy, 22)];
+                var diffBrush = r.HasDiff ? new XSolidBrush(diffRed) : brushInk;
+                string[] vals = [r.Date, Truncate(r.ServiceCode, 16), r.PortQty, r.CustomerQty, r.Diff, Truncate(r.Uom, 12), Truncate(r.ConfirmedBy, 20)];
                 for (var i = 0; i < vals.Length; i++)
-                    gfx.DrawString(vals[i], fTbl, i == 4 && r.HasDiff ? textBrush : XBrushes.Black, new XPoint(colX[i] + 4, y + 12));
-                y += 18;
+                {
+                    var cellFont = i == 4 && r.HasDiff ? fTblHead : fTbl;
+                    gfx.DrawString(vals[i], cellFont, i == 4 && r.HasDiff ? diffBrush : brushInk, new XRect(colX[i] + 4, y, colX[i + 1] - colX[i] - 8, 20), XStringFormats.CenterLeft);
+                }
+                y += 20;
             }
 
-            if (y > 610)
+            if (y > 590)
             {
                 gfx.Dispose();
                 page = doc.AddPage();
@@ -238,29 +317,31 @@ public static class PdfDocuments
                 y = 50;
             }
 
-            // Khung chữ ký 3 cột chuẩn văn thư: Trái = Khách hàng | Giữa = Phòng Khai thác | Phải = Ban Giám đốc
-            y += 24;
-            var sigCols = new (double X, string Heading, string Hint, string Name)[]
-            {
-                (40, "ĐẠI DIỆN KHÁCH HÀNG", "(Ký, xác nhận đối soát)", Truncate(customerName, 26)),
-                (212, "PHÒNG KHAI THÁC", "(Ký, chịu trách nhiệm số liệu)", departmentSignerName ?? "Phụ trách Khai thác"),
-                (384, "BAN GIÁM ĐỐC", "(Ký duyệt & đóng dấu)", "Nguyễn Văn Cảng"),
-            };
-            foreach (var col in sigCols)
-            {
-                gfx.DrawString(col.Heading, fTblHead, new XSolidBrush(navy), new XRect(col.X, y, 170, 14), center);
-                gfx.DrawString(col.Hint, fSmall, XBrushes.Gray, new XRect(col.X, y + 13, 170, 12), center);
-                gfx.DrawString(col.Name, fTbl, XBrushes.Black, new XRect(col.X, y + 84, 170, 14), center);
-            }
+            // Khung chữ ký 2 cột gọn thoáng: Trái = Đại diện Khách hàng | Phải = Phòng Khai thác (ký OTP tích xanh, không mộc đỏ)
+            y += 28;
+            var leftX = 40.0;
+            var rightX = 305.0;
+            const double colWidth = 250.0;
+
+            gfx.DrawString("ĐẠI DIỆN KHÁCH HÀNG", fTblHead, brushInk, new XRect(leftX, y, colWidth, 14), center);
+            gfx.DrawString("(Ký, xác nhận đối soát)", fSmallItalic, brushMuted, new XRect(leftX, y + 15, colWidth, 12), center);
+            DrawCenteredWrapped(gfx, customerName, fTbl, brushInk, leftX + 10, y + 104, colWidth - 20, 12, center);
+
+            gfx.DrawString("PHÒNG KHAI THÁC", fTblHead, brushInk, new XRect(rightX, y, colWidth, 14), center);
+            gfx.DrawString("(Ký, chịu trách nhiệm số liệu)", fSmallItalic, brushMuted, new XRect(rightX, y + 15, colWidth, 12), center);
+            gfx.DrawString(departmentSignerName ?? "Trưởng phòng Khai thác", fTbl, brushInk, new XRect(rightX, y + 104, colWidth, 14), center);
 
             if (isSigned)
             {
-                DrawDigitalSealAndSignature(
+                // Phòng Khai thác chỉ ký khung chữ ký điện tử cá nhân tại cột phải (KHÔNG đóng dấu mộc tròn đỏ công ty)
+                DrawPersonalSignatureBox(
                     gfx,
-                    365,
-                    y + 20,
-                    departmentSignerName ?? "Phòng Khai thác PortFlow",
-                    signedAtText ?? DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm:ss"));
+                    rightX + (colWidth - 152.0) / 2.0,
+                    y + 34,
+                    departmentSignerName ?? "Trưởng phòng Khai thác",
+                    signedAtText ?? DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(7)).ToString("dd/MM/yyyy HH:mm:ss"),
+                    "Phòng Khai thác",
+                    "ĐÃ KÝ XÁC NHẬN SỐ LIỆU");
             }
         }
         finally
@@ -273,45 +354,27 @@ public static class PdfDocuments
         return output.ToArray();
     }
 
-    private static void AddCertificatePage(PdfDocument doc, IReadOnlyList<string> lines, string signerName, string signedTime)
+    private static void DrawCenteredWrapped(XGraphics gfx, string text, XFont font, XBrush brush, double x, double y, double maxWidth, double lineHeight, XStringFormat center)
     {
-        var page = doc.AddPage();
-        page.Size = PdfSharp.PageSize.A4;
-        using var gfx = XGraphics.FromPdfPage(page);
-
-        var navy = XColor.FromArgb(17, 62, 95);
-        var fHeader = new XFont("PortFlow", 14);
-        var fSub = new XFont("PortFlow", 9.5);
-        var fBody = new XFont("PortFlow", 10);
-
-        gfx.DrawRectangle(new XSolidBrush(navy), 0, 0, page.Width.Point, 68);
-        gfx.DrawString("PORTFLOW — CHỨNG THỰC KÝ ĐIỆN TỬ", fHeader, XBrushes.White, new XPoint(48, 32));
-        gfx.DrawString("Bản ghi xác thực chữ ký điện tử & mã kiểm tra toàn vẹn tài liệu (SHA-256)", fSub, XBrushes.White, new XPoint(48, 52));
-
-        double y = 96;
-        foreach (var paragraph in lines)
+        var words = (text ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var lines = new List<string>();
+        var current = "";
+        foreach (var word in words)
         {
-            var words = (paragraph ?? "").Replace("\r", "").Replace("\n", " \n ").Split(' ');
-            var current = "";
-            foreach (var word in words)
+            var candidate = current.Length == 0 ? word : current + " " + word;
+            if (current.Length > 0 && gfx.MeasureString(candidate, font).Width > maxWidth)
             {
-                if (word == "\n" || (current.Length > 0 && gfx.MeasureString(current + " " + word, fBody).Width > 480))
-                {
-                    gfx.DrawString(current, fBody, XBrushes.Black, new XPoint(48, y));
-                    y += 18;
-                    current = word == "\n" ? "" : word;
-                }
-                else
-                {
-                    current += (current.Length == 0 ? "" : " ") + word;
-                }
+                lines.Add(current);
+                current = word;
             }
-            gfx.DrawString(current, fBody, XBrushes.Black, new XPoint(48, y));
-            y += 18;
+            else
+            {
+                current = candidate;
+            }
         }
-
-        // Vẽ dấu mộc đỏ + khung chữ ký điện tử xác nhận ở phần cuối trang chứng thực
-        DrawDigitalSealAndSignature(gfx, page.Width.Point - 235, Math.Min(y + 24, page.Height.Point - 140), signerName, signedTime);
+        if (current.Length > 0) lines.Add(current);
+        for (var i = 0; i < Math.Min(lines.Count, 3); i++)
+            gfx.DrawString(lines[i], font, brush, new XRect(x, y + i * lineHeight, maxWidth, lineHeight + 2), center);
     }
 
     private static string? ExtractSignerName(IReadOnlyList<string> lines)
@@ -353,7 +416,7 @@ public static class PdfDocuments
     {
         XGraphics? graphics = null;
         double y = 0;
-        var font = new XFont("PortFlow", 11);
+        var font = new XFont("Arial", 11, XFontStyleEx.Regular, Unicode);
         try
         {
             foreach (var paragraph in lines)
@@ -380,14 +443,44 @@ public static class PdfDocuments
 
     private sealed class DocumentFontResolver : IFontResolver
     {
-        public FontResolverInfo ResolveTypeface(string familyName, bool bold, bool italic) => new("PortFlow-Regular");
-        public byte[] GetFont(string faceName)
+        private static readonly byte[] RegularFont = LoadEmbedded("Arial.ttf", "arial.ttf");
+        private static readonly byte[] BoldFont = LoadEmbedded("Arial-Bold.ttf", "arialbd.ttf");
+        private static readonly byte[] ItalicFont = LoadEmbedded("Arial-Italic.ttf", "ariali.ttf");
+        private static readonly byte[] BoldItalicFont = LoadEmbedded("Arial-BoldItalic.ttf", "arialbi.ttf");
+
+        public FontResolverInfo ResolveTypeface(string familyName, bool bold, bool italic) =>
+            (bold, italic) switch
+            {
+                (true, true) => new("PortFlow-BoldItalic"),
+                (true, false) => new("PortFlow-Bold"),
+                (false, true) => new("PortFlow-Italic"),
+                _ => new("PortFlow-Regular"),
+            };
+
+        public byte[] GetFont(string faceName) => faceName switch
         {
-            var paths = new[] { Environment.GetEnvironmentVariable("PORTFLOW_PDF_FONT"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "arial.ttf"),
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf" };
-            var path = paths.FirstOrDefault(p => p is not null && File.Exists(p));
-            return path is not null ? File.ReadAllBytes(path) : throw new InvalidOperationException("Install DejaVu Sans or configure PORTFLOW_PDF_FONT");
+            "PortFlow-BoldItalic" => BoldItalicFont,
+            "PortFlow-Bold" => BoldFont,
+            "PortFlow-Italic" => ItalicFont,
+            _ => RegularFont,
+        };
+
+        private static byte[] LoadEmbedded(string suffix, string windowsFileName)
+        {
+            var assembly = typeof(PdfDocuments).Assembly;
+            var name = assembly.GetManifestResourceNames().SingleOrDefault(n => n.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+            if (name is not null)
+            {
+                using var stream = assembly.GetManifestResourceStream(name)!;
+                using var ms = new MemoryStream();
+                stream.CopyTo(ms);
+                return ms.ToArray();
+            }
+            var fallback = new[] { Environment.GetEnvironmentVariable("PORTFLOW_PDF_FONT"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), windowsFileName),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "arial.ttf") }
+                .FirstOrDefault(p => p is not null && File.Exists(p));
+            return fallback is not null ? File.ReadAllBytes(fallback) : throw new InvalidOperationException("Missing embedded Unicode font: " + suffix);
         }
     }
 }

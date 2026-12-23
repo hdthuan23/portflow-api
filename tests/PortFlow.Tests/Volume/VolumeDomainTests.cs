@@ -89,6 +89,23 @@ public class VolumeDomainTests
     }
 
     [Fact]
+    public void Reopen_ClearsPreviousSignature()
+    {
+        var period = new VolumePeriod(PeriodId, ContractId, CustomerId, new DateOnly(2026, 11, 1), new DateOnly(2026, 11, 30), ActorId);
+        var now = DateTimeOffset.UtcNow;
+        period.Lock(ActorId, now, hasPending: false, actorName: "Trần Đình Trọng", signatureHash: "abc123hash");
+        Assert.Equal("abc123hash", period.SignatureHash);
+        Assert.Equal(ActorId, period.SignedBy);
+
+        period.Reopen(ActorId, "Mở lại kỳ để điều chỉnh dữ liệu", hasHold: false);
+
+        Assert.Null(period.SignatureHash);
+        Assert.Null(period.SignedBy);
+        Assert.Null(period.SignedByName);
+        Assert.Null(period.SignedAt);
+    }
+
+    [Fact]
     public void Reopen_WhenNotLocked_ThrowsInvalidTransition()
     {
         var period = new VolumePeriod(PeriodId, ContractId, CustomerId, new DateOnly(2026, 11, 1), new DateOnly(2026, 11, 30), ActorId);

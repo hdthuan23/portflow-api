@@ -37,6 +37,19 @@ public sealed class SigningController(SigningService service, SigningRepository 
         if (file is null) throw SigningRules.Error("SIG_FILE_NOT_FOUND", System.Net.HttpStatusCode.NotFound);
         return new { url = await files.UrlAsync(file.Value, HttpContext.RequestAborted), expiresIn = 300 };
     }
+    [HttpGet("{id:guid}/files/{kind}/content")]
+    public async Task<IActionResult> FileContent(Guid id, string kind)
+    {
+        var row = await service.ReadAsync(id, users.Current(), HttpContext.RequestAborted);
+        var file = kind switch { "original" => row.FileId, "signed" => row.SignedFileId, _ => null };
+        var sha = kind switch { "original" => row.FileSha256, "signed" => row.SignedFileSha256, _ => null };
+        if (file is null) throw SigningRules.Error("SIG_FILE_NOT_FOUND", System.Net.HttpStatusCode.NotFound);
+        var bytes = await files.ReadAsync(file.Value, HttpContext.RequestAborted);
+        if (!string.IsNullOrWhiteSpace(sha)) Response.Headers["X-Document-Sha256"] = sha;
+        Response.Headers["X-Document-Draft"] = "false";
+        Response.Headers["X-Document-Signed"] = kind == "signed" ? "true" : "false";
+        return File(bytes, "application/pdf", $"{row.DocumentType.ToLowerInvariant()}-{row.DocumentId:N}-{kind}.pdf");
+    }
     internal static void ValidatePage(int page, int size) { if (page < 0 || size is < 1 or > 100 || (long)page * size > int.MaxValue) throw SigningRules.Error("SYS_VALIDATION", System.Net.HttpStatusCode.UnprocessableEntity); }
     public sealed record CancelBody(string? Reason);
 }

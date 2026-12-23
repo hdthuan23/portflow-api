@@ -49,7 +49,16 @@ public sealed class SigningService(SigningRepository repo, SigningHandlers handl
             INSERT INTO esign.signing_session(id,document_type,document_id,provider,file_id,file_sha256,expires_at,created_by,created_at,updated_at,next_attempt_at)
             VALUES(@id,@type,@documentId,@provider,@fileId,@hash,@expires,@actor,@now,@now,@now)
             """, new { id, type, documentId, provider = options.Value.Provider, fileId, hash, expires = now + Duration.FromTimeSpan(options.Value.SessionTtl), actor = actor.Id, now }, token);
-        foreach (var signer in doc.Signers) await repo.ExecuteAsync("""
+        var orderedSigners = doc.Signers.OrderBy(s => s.Order).ToList();
+        if (!actor.IsSystem && orderedSigners.Any(s => s.UserId == actor.Id))
+        {
+            orderedSigners = orderedSigners
+                .OrderBy(s => s.UserId == actor.Id ? 0 : 1)
+                .ThenBy(s => s.Order)
+                .Select((s, i) => s with { Order = i + 1 })
+                .ToList();
+        }
+        foreach (var signer in orderedSigners) await repo.ExecuteAsync("""
             INSERT INTO esign.signing_signer(session_id,signer_order,user_id,name,email)VALUES(@id,@Order,@UserId,@Name,@Email)
             """, new { id, signer.Order, signer.UserId, signer.Name, signer.Email }, token);
         var row = (await repo.GetAsync(id, token))!;

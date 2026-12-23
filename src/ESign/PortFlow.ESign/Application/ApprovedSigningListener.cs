@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Options;
 using PortFlow.ESign.Api;
 using PortFlow.ESign.Infrastructure;
 using PortFlow.Shared.Events;
@@ -8,11 +9,11 @@ using PortFlow.Workflow.Api.Events;
 namespace PortFlow.ESign.Application;
 
 public sealed class ApprovedSigningListener(ISigningService signing, SigningHandlers handlers, SigningRepository repo,
-    ITransactionRunner tx) : IDomainEventListener<DocumentApproved>
+    ITransactionRunner tx, IOptions<SigningOptions> options) : IDomainEventListener<DocumentApproved>
 {
     public Task HandleAsync(DocumentApproved e, CancellationToken ct) => tx.ExecuteAsync(async token =>
     {
-        if (!e.RequiresESign) return;
+        if (!e.RequiresESign || options.Value.RequireOtp) return;
         var document = await handlers.Get(e.DocumentType).LoadForSigningAsync(e.DocumentId, token);
         var inserted = await repo.ExecuteAsync("INSERT INTO esign.approval_receipt(instance_id) VALUES(@InstanceId) ON CONFLICT DO NOTHING", new { e.InstanceId }, token);
         if (inserted == 0) return;
