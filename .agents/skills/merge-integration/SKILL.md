@@ -1,6 +1,6 @@
 ---
 name: merge-integration
-description: Hỗ trợ Bảo gộp PR backend vào nhánh TEST của portflow-api, xử lý conflict, kiểm tra migration và ranh giới module.
+description: Quy trình chung cho cả nhóm khi gộp PR backend vào nhánh TEST của portflow-api, xử lý conflict, kiểm tra migration và ranh giới module.
 ---
 
 # Gộp nhánh backend vào `TEST`
@@ -15,7 +15,7 @@ description: Hỗ trợ Bảo gộp PR backend vào nhánh TEST của portflow-a
 5. **Module mới:** đã có trong `PortFlow.slnx`, trong `Host` và trong danh sách của `ArchitectureTests` chưa.
 6. **Kiểm tra:** chạy skill `verify-api`, gồm cả Integration.
 7. **API đổi:** PR web tương ứng đã sẵn sàng chưa. Merge API trước, web sau.
-8. **Tóm tắt cho Bảo:** conflict ở đâu, chọn cách nào, kết quả từng bước, việc còn lại. Bảo đồng ý rồi mới gộp vào `TEST`.
+8. **Tóm tắt trước khi gộp:** conflict ở đâu, chọn cách nào, kết quả từng bước, việc còn lại. Chỉ gộp vào `TEST` khi người thực hiện đã kiểm tra và đồng ý.
 
 Chỉ báo Thuận khi `TEST` của **cả 2 repo** đã qua kiểm tra và skill `e2e-browser-qa` bên `portflow-web`.
 
