@@ -95,6 +95,8 @@ public sealed class VolumeImportService(
             if (!decimal.TryParse(rawQuantity, decimalStyles, CultureInfo.InvariantCulture, out var quantity)
                 || quantity <= 0 || decimal.Round(quantity, 3) != quantity)
                 rowErrors.Add(new(rowNumber, "quantity", "VOL_QUANTITY_INVALID", "Số lượng phải lớn hơn 0, dùng dấu chấm thập phân (.) và tối đa 3 chữ số lẻ.", rawQuantity));
+            else if (expectedUom is not null && VolumeRecord.RequiresIntegerQuantity(expectedUom) && decimal.Truncate(quantity) != quantity)
+                rowErrors.Add(new(rowNumber, "quantity", "VOL_QUANTITY_INVALID", $"Dịch vụ có đơn vị tính {expectedUom} bắt buộc nhập số nguyên dương, không được nhập số thập phân.", rawQuantity));
 
             decimal? customerQty = null;
             if (rawCustomerQty.Length > 0)
@@ -102,6 +104,8 @@ public sealed class VolumeImportService(
                 if (!decimal.TryParse(rawCustomerQty, decimalStyles, CultureInfo.InvariantCulture, out var parsedCustomerQty)
                     || parsedCustomerQty < 0 || decimal.Round(parsedCustomerQty, 3) != parsedCustomerQty)
                     rowErrors.Add(new(rowNumber, "customerReportedQuantity", "VOL_QUANTITY_INVALID", "Sản lượng khách hàng báo phải không âm và tối đa 3 chữ số lẻ.", rawCustomerQty));
+                else if (expectedUom is not null && VolumeRecord.RequiresIntegerQuantity(expectedUom) && decimal.Truncate(parsedCustomerQty) != parsedCustomerQty)
+                    rowErrors.Add(new(rowNumber, "customerReportedQuantity", "VOL_QUANTITY_INVALID", $"Sản lượng khách hàng báo cho đơn vị tính {expectedUom} bắt buộc là số nguyên.", rawCustomerQty));
                 else
                     customerQty = parsedCustomerQty;
             }
