@@ -31,7 +31,7 @@ public sealed class AuditController(AuditQueryService query) : ControllerBase
     [HttpPost("verify-chain"), RequirePermission(Permission.SYSTEM_ADMIN)]
     public Task<VerifyResult> Verify(VerifyRequest request, CancellationToken ct) => query.VerifyAsync(request.From, request.To, ct);
 
-    [HttpGet("export"), RequirePermission(Permission.AUDIT_EXPORT)]
+    [HttpGet("export"), Authorize]
     public async Task Export([FromQuery] AuditExportQuery export, CancellationToken ct)
     {
         Response.ContentType = "text/csv; charset=utf-8";
@@ -45,7 +45,7 @@ public sealed record VerifyResult(bool Valid, int CheckedCount, long? FirstBroke
 public sealed record AuditPage(IReadOnlyList<AuditEntry> Items, int Page, int Size, int Total);
 public sealed record AuditSearchQuery(string? EntityType, Guid? EntityId, Guid? ActorId, string? Action,
     DateTimeOffset? From, DateTimeOffset? To, string? CorrelationId, int Page = 1, int Size = 50);
-public sealed record AuditExportQuery(string? RootType, Guid? RootId, Guid? ActorId, string? Action,
+public sealed record AuditExportQuery(string? RootType, Guid? RootId, string? EntityType, Guid? EntityId, Guid? ActorId, string? Action,
     DateTimeOffset? From, DateTimeOffset? To, string? CorrelationId);
 
 public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender, ICurrentUserProvider users,
@@ -272,24 +272,33 @@ public sealed class AuditQueryService(AuditDbContext db, IAuditAppender appender
 
     public async Task ExportCsvAsync(Stream output, AuditExportQuery filter, CancellationToken ct)
     {
+        var actor = RequireAuditRead();
         if ((filter.RootId is not null) != (filter.RootType is not null))
             throw AuditErrors.Exception(AuditErrors.InvalidRange, "rootType and rootId must be supplied together");
         if (filter.RootId is null && (filter.From is null || filter.To is null))
             throw AuditErrors.Exception(AuditErrors.ExportScopeRequired);
         ValidateRange(filter.From, filter.To);
-        if (filter.RootId is { } rootId && filter.RootType is "CONTRACT" or "ADDENDUM")
+        if (filter.RootId is { } rootId && filter.RootType is not null)
             await RequireRootAccessAsync(filter.RootType, rootId, ct);
 
-        var actor = users.Current();
         await appender.AppendAsync(new(AuditKind.BUSINESS, actor.Id, actor.FullName, "AuditExport", Guid.NewGuid(),
             filter.RootType ?? "AUDIT_QUERY", filter.RootId ?? Guid.NewGuid(), "EXPORTED",
-            Payload: new { filter.RootType, filter.RootId, filter.ActorId, filter.Action, filter.From, filter.To, filter.CorrelationId }), ct);
+            Payload: new { filter.RootType, filter.RootId, filter.EntityType, filter.EntityId, filter.ActorId, filter.Action, filter.From, filter.To, filter.CorrelationId }), ct);
 
         await using var writer = new StreamWriter(output, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), 16 * 1024, leaveOpen: true);
         await writer.WriteLineAsync("occurred_at,actor,on_behalf_of,entity_type,entity_id,action,from_status,to_status,note,correlation_id,hash");
-        var query = Filter(db.Entries.AsNoTracking(), null, null, filter.ActorId, filter.Action,
+        var query = Filter(db.Entries.AsNoTracking(), filter.EntityType, filter.EntityId, filter.ActorId, filter.Action,
             filter.From, filter.To, filter.CorrelationId);
         if (filter.RootId is not null) query = query.Where(x => x.RootType == filter.RootType && x.RootId == filter.RootId);
+        var actorIds = await GetScopeActorIdsAsync(actor, ct);
+        if (actorIds is not null)
+        {
+            var accessibleRoots = await GetAccessibleRootIdsAsync(actor, actorIds, ct);
+            query = query.Where(x =>
+                (x.ActorId != null && actorIds.Contains(x.ActorId.Value))
+                || (x.OnBehalfOf != null && actorIds.Contains(x.OnBehalfOf.Value))
+                || accessibleRoots.Contains(x.RootId));
+        }
         await foreach (var entry in query.OrderBy(x => x.Id).AsAsyncEnumerable().WithCancellation(ct))
         {
             var line = string.Join(',', Csv(entry.OccurredAt.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffffzzz")),
