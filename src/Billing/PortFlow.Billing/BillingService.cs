@@ -213,6 +213,11 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
         await AuditAsync(sheet, "ADJUSTMENT_CREATED", null, request.Reason.Trim(), token, after: new { originalId, request.Effect });
         return await EnrichAsync(sheet, [], token);
     }, ct);
+    private static readonly HashSet<string> IntegerUoms = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CONT20", "CONT40", "CONT45", "TEU", "TRIP", "SET"
+    };
+
     public Task<SheetDetail> AddAdjustmentLineAsync(Guid id, AddAdjustmentLine request, CancellationToken ct) => tx.ExecuteAsync(async token =>
     {
         var sheet = await store.LockAsync(id, token); Editable(sheet); Version(sheet, request.ExpectedVersion);
@@ -220,6 +225,8 @@ public sealed class BillingService(BillingStore store, ITransactionRunner tx,
             throw new DomainException(BillingError.InvalidInput);
         var source = await store.LineAsync(request.OriginalLineId, token);
         if (source is null || source.SheetId != sheet.AdjustsSheetId) throw new DomainException(BillingError.InvalidInput);
+        if (!string.IsNullOrWhiteSpace(source.UomSnapshot) && IntegerUoms.Contains(source.UomSnapshot.Trim()) && decimal.Truncate(request.Quantity) != request.Quantity)
+            throw new DomainException(BillingError.InvalidInput, $"Dịch vụ có đơn vị tính {source.UomSnapshot} bắt buộc nhập số nguyên dương (1, 2, 3...), không được nhập số thập phân.");
         var current = await store.LinesAsync(id, token);
         if (current.Any(l => l.AdjustsLineId == source.Id)) throw new DomainException(BillingError.InvalidInput, "Dòng gốc đã có trong bảng điều chỉnh.");
         var (auto, amount, tax) = BillingMath.Calculate(request.Quantity, source.UnitPriceSnapshot, 0, source.TaxRateSnapshot);
