@@ -79,6 +79,26 @@ public sealed class VolumePeriod : AggregateRoot<Guid>
 [Audited("VOLUME_RECORD"), AuditRoot("VOLUME_PERIOD", nameof(PeriodId))]
 public sealed class VolumeRecord
 {
+    private static readonly HashSet<string> IntegerUoms = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CONT20", "CONT40", "CONT45", "TEU", "TRIP", "SET"
+    };
+
+    public static bool RequiresIntegerQuantity(string? uom) =>
+        !string.IsNullOrWhiteSpace(uom) && IntegerUoms.Contains(uom.Trim());
+
+    private static void ValidateQuantities(string uom, decimal quantity, decimal? customerReportedQuantity)
+    {
+        if (quantity <= 0 || decimal.Round(quantity, 3) != quantity)
+            throw VolumeErrors.Invalid("Quantity must be positive with at most 3 decimal places");
+        if (RequiresIntegerQuantity(uom) && decimal.Truncate(quantity) != quantity)
+            throw VolumeErrors.Invalid($"Dịch vụ có đơn vị tính {uom} bắt buộc nhập số nguyên dương (1, 2, 3...), không được nhập số thập phân.");
+        if (customerReportedQuantity is < 0 || (customerReportedQuantity is { } crq && decimal.Round(crq, 3) != crq))
+            throw VolumeErrors.Invalid("Customer reported quantity must be non-negative with at most 3 decimal places");
+        if (customerReportedQuantity is { } crqInt && RequiresIntegerQuantity(uom) && decimal.Truncate(crqInt) != crqInt)
+            throw VolumeErrors.Invalid($"Sản lượng khách hàng báo cho đơn vị tính {uom} bắt buộc là số nguyên.");
+    }
+
     private VolumeRecord() { }
     public VolumeRecord(Guid id, Guid periodId, string serviceCode, DateOnly occurredOn, decimal quantity,
         string uom, VolumeRecordSource source, Guid? importBatchId, string? reference, VolumeRecordStatus status, string? note,
@@ -86,11 +106,9 @@ public sealed class VolumeRecord
         Guid? createdBy = null, string? createdByName = null,
         decimal? customerReportedQuantity = null, Guid? confirmedBy = null, string? confirmedByName = null, DateTimeOffset? confirmedAt = null)
     {
-        if (quantity <= 0 || decimal.Round(quantity, 3) != quantity) throw VolumeErrors.Invalid("Quantity must be positive with at most 3 decimal places");
-        if (customerReportedQuantity is < 0 || (customerReportedQuantity is { } crq && decimal.Round(crq, 3) != crq))
-            throw VolumeErrors.Invalid("Customer reported quantity must be non-negative with at most 3 decimal places");
         if (string.IsNullOrWhiteSpace(serviceCode)) throw VolumeErrors.Invalid("Service code is required");
         if (string.IsNullOrWhiteSpace(uom)) throw VolumeErrors.Invalid("UOM is required");
+        ValidateQuantities(uom, quantity, customerReportedQuantity);
         if (recordKind == VolumeRecordKind.REQUEST && parentRecordId is not null)
             throw VolumeErrors.Invalid("Request record cannot link to a parent record");
         Id = id; PeriodId = periodId; ServiceCode = serviceCode; OccurredOn = occurredOn; Quantity = quantity;
@@ -147,11 +165,9 @@ public sealed class VolumeRecord
     public void Update(string serviceCode, DateOnly occurredOn, decimal quantity, string uom, VolumeRecordStatus status, string? note,
         decimal? customerReportedQuantity = null)
     {
-        if (quantity <= 0 || decimal.Round(quantity, 3) != quantity) throw VolumeErrors.Invalid("Quantity must be positive with at most 3 decimal places");
-        if (customerReportedQuantity is < 0 || (customerReportedQuantity is { } crq && decimal.Round(crq, 3) != crq))
-            throw VolumeErrors.Invalid("Customer reported quantity must be non-negative with at most 3 decimal places");
         if (string.IsNullOrWhiteSpace(serviceCode)) throw VolumeErrors.Invalid("Service code is required");
         if (string.IsNullOrWhiteSpace(uom)) throw VolumeErrors.Invalid("UOM is required");
+        ValidateQuantities(uom, quantity, customerReportedQuantity);
         var dataChanged = !string.Equals(ServiceCode, serviceCode, StringComparison.Ordinal)
             || OccurredOn != occurredOn
             || Quantity != quantity
