@@ -187,7 +187,13 @@
       ],
       "realmRoles": [
         "SALES"
-      ]
+      ],
+      "clientRoles": {
+        "account": [
+          "manage-account",
+          "view-profile"
+        ]
+      }
     },
     {
       "id": "0192f0a1-0000-7000-8000-000000000002",
@@ -211,7 +217,13 @@
       ],
       "realmRoles": [
         "SALES_MANAGER"
-      ]
+      ],
+      "clientRoles": {
+        "account": [
+          "manage-account",
+          "view-profile"
+        ]
+      }
     },
     {
       "id": "0192f0a1-0000-7000-8000-000000000003",
@@ -235,7 +247,13 @@
       ],
       "realmRoles": [
         "OPERATIONS"
-      ]
+      ],
+      "clientRoles": {
+        "account": [
+          "manage-account",
+          "view-profile"
+        ]
+      }
     },
     {
       "id": "0192f0a1-0000-7000-8000-000000000010",
@@ -259,7 +277,13 @@
       ],
       "realmRoles": [
         "OPERATIONS_LEAD"
-      ]
+      ],
+      "clientRoles": {
+        "account": [
+          "manage-account",
+          "view-profile"
+        ]
+      }
     },
     {
       "id": "0192f0a1-0000-7000-8000-000000000004",
@@ -283,7 +307,13 @@
       ],
       "realmRoles": [
         "ACCOUNTANT"
-      ]
+      ],
+      "clientRoles": {
+        "account": [
+          "manage-account",
+          "view-profile"
+        ]
+      }
     },
     {
       "id": "0192f0a1-0000-7000-8000-000000000005",
@@ -307,7 +337,13 @@
       ],
       "realmRoles": [
         "CHIEF_ACCOUNTANT"
-      ]
+      ],
+      "clientRoles": {
+        "account": [
+          "manage-account",
+          "view-profile"
+        ]
+      }
     },
     {
       "id": "0192f0a1-0000-7000-8000-000000000006",
@@ -331,7 +367,13 @@
       ],
       "realmRoles": [
         "LEGAL"
-      ]
+      ],
+      "clientRoles": {
+        "account": [
+          "manage-account",
+          "view-profile"
+        ]
+      }
     },
     {
       "id": "0192f0a1-0000-7000-8000-000000000007",
@@ -355,7 +397,13 @@
       ],
       "realmRoles": [
         "DIRECTOR"
-      ]
+      ],
+      "clientRoles": {
+        "account": [
+          "manage-account",
+          "view-profile"
+        ]
+      }
     },
     {
       "id": "0192f0a1-0000-7000-8000-000000000008",
@@ -379,7 +427,13 @@
       ],
       "realmRoles": [
         "DIRECTOR"
-      ]
+      ],
+      "clientRoles": {
+        "account": [
+          "manage-account",
+          "view-profile"
+        ]
+      }
     },
     {
       "id": "0192f0a1-0000-7000-8000-000000000009",
@@ -403,7 +457,13 @@
       ],
       "realmRoles": [
         "ADMIN"
-      ]
+      ],
+      "clientRoles": {
+        "account": [
+          "manage-account",
+          "view-profile"
+        ]
+      }
     },
     {
       "username": "service-account-portflow-backend",
