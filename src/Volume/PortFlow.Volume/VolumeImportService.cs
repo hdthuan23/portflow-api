@@ -146,8 +146,11 @@ public sealed class VolumeImportService(
 
         var records = JsonSerializer.Deserialize<List<RecordRequest>>(batch.StagedRows, JsonOptions) ?? [];
         var eligible = await eligibility.LoadAsync(period, token);
+        var user = users.Current();
         var inserted = 0;
         var updated = 0;
+        var requestRecordsToAdd = new List<VolumeRecord>();
+        var actualRecordsToAdd = new List<VolumeRecord>();
         foreach (var request in records)
         {
             eligible.Require(request.OccurredOn, request.ServiceCode);
@@ -160,21 +163,72 @@ public sealed class VolumeImportService(
             if (existing is not null)
             {
                 existing.Update(request.ServiceCode, request.OccurredOn, request.Quantity, expectedUom, request.Status, request.Note, request.CustomerReportedQuantity);
+                if (existing.ParentRecordId is { } parentId && request.CustomerReportedQuantity is > 0)
+                {
+                    var parent = await db.Records.SingleOrDefaultAsync(x => x.Id == parentId, token);
+                    parent?.Update(request.ServiceCode, request.OccurredOn, request.CustomerReportedQuantity.Value, expectedUom, request.Status, request.Note);
+                }
                 updated++;
             }
             else
             {
-                db.Records.Add(new VolumeRecord(Guid.NewGuid(), batch.PeriodId, request.ServiceCode, request.OccurredOn,
-                    request.Quantity, expectedUom, VolumeRecordSource.IMPORT, batch.Id, request.Reference, request.Status, request.Note,
-                    customerReportedQuantity: request.CustomerReportedQuantity));
+                Guid? parentRecordId = null;
+                if (request.CustomerReportedQuantity is > 0)
+                {
+                    var reqId = Guid.NewGuid();
+                    requestRecordsToAdd.Add(new VolumeRecord(
+                        reqId,
+                        batch.PeriodId,
+                        request.ServiceCode,
+                        request.OccurredOn,
+                        request.CustomerReportedQuantity.Value,
+                        expectedUom,
+                        VolumeRecordSource.MANUAL,
+                        null,
+                        null,
+                        request.Status,
+                        request.Note,
+                        VolumeRecordKind.REQUEST,
+                        null,
+                        user.Id,
+                        user.FullName));
+                    parentRecordId = reqId;
+                }
+
+                actualRecordsToAdd.Add(new VolumeRecord(
+                    Guid.NewGuid(),
+                    batch.PeriodId,
+                    request.ServiceCode,
+                    request.OccurredOn,
+                    request.Quantity,
+                    expectedUom,
+                    VolumeRecordSource.IMPORT,
+                    batch.Id,
+                    request.Reference,
+                    request.Status,
+                    request.Note,
+                    VolumeRecordKind.ACTUAL,
+                    parentRecordId,
+                    user.Id,
+                    user.FullName,
+                    request.CustomerReportedQuantity));
                 inserted++;
             }
+        }
+
+        if (requestRecordsToAdd.Count > 0)
+        {
+            db.Records.AddRange(requestRecordsToAdd);
+            await db.SaveChangesAsync(token);
+        }
+        if (actualRecordsToAdd.Count > 0)
+        {
+            db.Records.AddRange(actualRecordsToAdd);
         }
 
         batch.Commit(DateTimeOffset.UtcNow);
         if (inserted > 0 || updated > 0) period.ClearSignature();
         await db.SaveChangesAsync(token);
-        var user = users.Current();
         await audit.AppendAsync(new(AuditKind.BUSINESS, user.Id, user.FullName, "VOLUME_IMPORT", batch.Id,
             "VOLUME_PERIOD", batch.PeriodId, "IMPORT_COMMITTED", Payload: new { inserted, updated, batch.Sha256 }), token);
         return new BatchResult(inserted, updated);
