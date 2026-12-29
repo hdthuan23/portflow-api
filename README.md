@@ -125,7 +125,6 @@ xem `infra/keycloak/README.md` (user mẫu `sales01`…`admin`, gồm `ops01` v�
 
 ## Tài liệu & Kiểm thử theo phân hệ
 
-- **Sơ đồ tuần tự hệ thống:** [docs/sequence_diagram.md](docs/sequence_diagram.md) và bản HTML tương tác [docs/sequence_diagram.html](docs/sequence_diagram.html).
 - **Bộ tài liệu đặc tả đầy đủ 11 phân hệ (F01 → F11, bao gồm E-Sign & SMS OTP):** được duy trì thống nhất tại một nguồn duy nhất trong thư mục `docs/` của repo `portflow-web`.
 
 Kiểm thử theo phân hệ:
